@@ -6,13 +6,14 @@ export type ProfileInfo = PanelState['profiles'][number];
 export type PublicPanelState = Omit<PanelState, 'config'> & {
   config: Pick<PanelState['config'], 'schemaVersion' | 'revision' | 'providers' | 'listener'>;
 };
+export interface HeaderRow { name: string; value: string }
 export interface RuleDraft {
   client: ClientKind;
   profile: string;
   restrictModels: boolean;
   modelIdsText: string;
   overridesText: string;
-  headersText: string;
+  headerRows: HeaderRow[];
   instructionsText: string;
   concurrencyText: string;
   concurrencyMode: 'queue' | 'reject';
@@ -150,8 +151,8 @@ export function ruleToDraft(rule: ProviderRule | undefined, profiles: ProfileInf
   const overrides = visibleOverrides(rule?.overrides);
   const instructionsText = overrides.instructions ?? '';
   delete overrides.instructions;
-  // Custom headers own a dedicated editor; keep them out of the advanced JSON so both cannot drift.
-  const headersText = headerLines(overrides.extraHeaders);
+  // Custom headers own a dedicated row editor; keep them out of the advanced JSON so both cannot drift.
+  const headerRows = headerRowsFrom(overrides.extraHeaders);
   delete overrides.extraHeaders;
   return {
     client,
@@ -159,7 +160,7 @@ export function ruleToDraft(rule: ProviderRule | undefined, profiles: ProfileInf
     restrictModels: Boolean(rule?.modelIds?.length),
     modelIdsText: rule?.modelIds?.join('\n') ?? '',
     overridesText: JSON.stringify(overrides, null, 2),
-    headersText,
+    headerRows,
     instructionsText,
     concurrencyText: rule?.concurrency ? String(rule.concurrency) : '',
     concurrencyMode: rule?.concurrencyMode === 'reject' ? 'reject' : 'queue',
@@ -169,25 +170,24 @@ export function setDraftClient(draft: RuleDraft, client: ClientKind, profiles: P
   if (draft.client === client) return draft;
   return { ...draft, client, profile: client === 'none' ? '' : defaultProfileId(profiles, client) };
 }
-/** Renders stored custom headers as one `Name: Value` per line, sorted for a stable draft. */
-export function headerLines(headers: Record<string, string> | undefined): string {
-  if (!headers) return '';
-  return Object.keys(headers).sort((a, b) => a.localeCompare(b)).map(key => key + ': ' + headers[key]).join('\n');
+/** Stored custom headers become row-editor entries, sorted for a stable draft. */
+export function headerRowsFrom(headers: Record<string, string> | undefined): HeaderRow[] {
+  if (!headers) return [];
+  return Object.keys(headers).sort((a, b) => a.localeCompare(b)).map(name => ({ name, value: headers[name] }));
 }
-/** Parses the panel's header editor; blank lines and `#` comments are skipped. */
-export function parseHeaderLines(text: string): Record<string, string> | undefined {
+/** Validates the row editor; a row with both fields blank is ignored, a name without a value is not. */
+export function parseHeaderRows(rows: HeaderRow[]): Record<string, string> | undefined {
   const entries: [string, string][] = [];
   const seen = new Set<string>();
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const at = line.indexOf(':');
-    if (at <= 0) throw new DraftValidationError('自定义请求头每行应为 Name: Value 形式。');
-    const name = line.slice(0, at).trim();
-    const value = line.slice(at + 1).trim();
+  for (const row of rows) {
+    const name = row.name.trim();
+    const value = row.value.trim();
+    if (!name && !value) continue;
+    if (!name) throw new DraftValidationError('请求头名称不能为空；请填写名称或删除这一行。');
     if (!editableIdentityHeader(name)) throw new DraftValidationError('请求头 ' + name + ' 不是可自定义的公开头名（连接、鉴权与凭证字段不可覆盖）。');
     if (!value) throw new DraftValidationError('请求头 ' + name + ' 缺少取值。');
     if (value.length > 4096) throw new DraftValidationError('请求头 ' + name + ' 的取值超过 4096 字符。');
+    if (/[\r\n]/.test(value)) throw new DraftValidationError('请求头 ' + name + ' 的取值不能包含换行。');
     const folded = name.toLowerCase();
     if (seen.has(folded)) throw new DraftValidationError('请求头 ' + name + ' 重复填写。');
     seen.add(folded);
@@ -196,12 +196,12 @@ export function parseHeaderLines(text: string): Record<string, string> | undefin
   if (entries.length > 64) throw new DraftValidationError('自定义请求头最多 64 项。');
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
-function headerKey(text: string): unknown {
+function headerKey(rows: HeaderRow[]): unknown {
   try {
-    const parsed = parseHeaderLines(text);
+    const parsed = parseHeaderRows(rows);
     return parsed ? Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b)) : [];
   } catch {
-    return ['invalid-headers', text];
+    return ['invalid-headers', rows.map(row => [row.name, row.value])];
   }
 }
 function stableValue(value: unknown): unknown {
@@ -216,7 +216,7 @@ function draftKey(draft: RuleDraft): string {
   try { overrides = stableValue(JSON.parse(draft.overridesText || '{}')); }
   catch { overrides = ['invalid-json', draft.overridesText]; }
   return JSON.stringify([draft.client, draft.profile.trim(), draft.restrictModels,
-    draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, headerKey(draft.headersText),
+    draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, headerKey(draft.headerRows),
     draft.instructionsText, concurrency, draft.concurrencyMode]);
 }
 export function isDraftDirty(draft: ProviderDraft): boolean { return draftKey(draft.form) !== draftKey(draft.baseline); }
@@ -297,9 +297,9 @@ export function draftToRule(draft: RuleDraft, profiles: ProfileInfo[]): Provider
     rule.modelIds = models;
   }
   const overrides = parseOverrides(draft.overridesText, draft.instructionsText);
-  const headers = parseHeaderLines(draft.headersText);
+  const headers = parseHeaderRows(draft.headerRows);
   if (headers) {
-    if (overrides?.extraHeaders) throw new DraftValidationError('自定义请求头请填写在「自定义请求头」文本框中，不要同时写进高级覆盖 JSON。');
+    if (overrides?.extraHeaders) throw new DraftValidationError('自定义请求头请填写在「自定义请求头」行编辑器里，不要同时写进高级覆盖 JSON。');
     if (overrides) { overrides.extraHeaders = headers; rule.overrides = overrides; }
     else rule.overrides = { extraHeaders: headers };
   } else if (overrides) rule.overrides = overrides;

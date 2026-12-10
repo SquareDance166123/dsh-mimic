@@ -194,8 +194,16 @@ export const PANEL_CSS = String.raw`
 }
 @media (max-width: 900px), (max-height: 760px) { .pcs-root { padding: 14px 18px; } }
 @media (max-width: 520px) { .pcs-root { padding: 14px 12px; } }
-.pcs-root .pcs-headers-input { min-height: 96px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.65; resize: vertical; }
-.pcs-root .pcs-headers-input.is-invalid { border-color: #d9534f; }
+.pcs-root .pcs-headers-body { display: flex; flex-direction: column; gap: 10px; }
+.pcs-root .pcs-header-list { display: flex; flex-direction: column; gap: 6px; }
+.pcs-root .pcs-header-columns, .pcs-root .pcs-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) 34px; gap: 8px; align-items: center; }
+.pcs-root .pcs-header-columns { padding: 0 2px 1px; color: var(--pcs-muted); font-size: 11px; letter-spacing: .02em; }
+.pcs-root .pcs-header-name, .pcs-root .pcs-header-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.pcs-root .pcs-header-name.is-invalid { border-color: #d9534f; }
+.pcs-root .pcs-header-remove { min-width: 34px; padding: 5px 0; color: var(--pcs-muted); }
+.pcs-root .pcs-header-remove:hover:not(:disabled) { color: #d9534f; }
+.pcs-root .pcs-headers-empty { margin: 0; color: var(--pcs-muted); font-size: 11px; }
+.pcs-root .pcs-headers-actions { display: flex; }
 .pcs-root .pcs-field-hint { margin-top: 6px; color: var(--pcs-muted); font-size: 11px; line-height: 1.5; }
 .pcs-root .pcs-field-error { margin-top: 6px; color: #d9534f; font-size: 11px; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) { .pcs-root *, .pcs-root *::before, .pcs-root *::after { animation: none !important; transition: none !important; } }

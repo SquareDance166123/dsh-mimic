@@ -1054,11 +1054,12 @@ function ProviderClientPanel({ api: providedApi } = {}) {
         : h('div', { className: 'pcs-board-empty' }, h('strong', null, '还没有添加供应商'), h('p', null, '点「新增供应商」从 DSH 已有的 ' + catalog.length + ' 个供应商中选择，最多 ' + model_js_1.MAX_PROVIDERS + ' 个。'), button('新增供应商', () => setAdding(true), { primary: true, disabled: !available.length || blocked }))) : null;
     const selectedProvider = providers.find(provider => provider.id === session.selectedProviderId);
     const selectedDraft = selectedProvider ? session.drafts[selectedProvider.id] : undefined;
+    const headerRows = selectedDraft ? selectedDraft.form.headerRows : [];
     const headerProblem = (() => {
         if (!selectedDraft)
             return '';
         try {
-            (0, model_js_1.parseHeaderLines)(selectedDraft.form.headersText);
+            (0, model_js_1.parseHeaderRows)(selectedDraft.form.headerRows);
             return '';
         }
         catch (failure) {
@@ -1066,19 +1067,32 @@ function ProviderClientPanel({ api: providedApi } = {}) {
         }
     })();
     const headersCard = selectedProvider && selectedDraft && snapshot
-        ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' }, h('div', { className: 'pcs-card-head' }, h('div', null, h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'), h('h3', { id: fieldId + '-headers' }, '自定义请求头'), h('p', { className: 'pcs-card-sub' }, '每行一个 Name: Value，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')), h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)), h('div', { className: 'pcs-card-body' }, h('textarea', {
-            className: 'pcs-control pcs-headers-input' + (headerProblem ? ' is-invalid' : ''),
-            rows: 4, spellCheck: false, placeholder: 'x-request-source: desktop\nx-client-trace: on',
-            'aria-label': selectedProvider.label + ' 的自定义请求头',
-            'aria-invalid': headerProblem ? 'true' : undefined,
-            disabled: blocked,
-            value: selectedDraft.form.headersText,
-            onChange: (event) => {
-                patchFor(selectedProvider.id, { headersText: event.currentTarget.value });
-            },
-        }), headerProblem
+        ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' }, h('div', { className: 'pcs-card-head' }, h('div', null, h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'), h('h3', { id: fieldId + '-headers' }, '自定义请求头'), h('p', { className: 'pcs-card-sub' }, '按「名称 / 值」逐行填写，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')), h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)), h('div', { className: 'pcs-card-body pcs-headers-body' }, h('div', { className: 'pcs-header-list' }, h('div', { className: 'pcs-header-columns', 'aria-hidden': true }, h('span', null, '请求头'), h('span', null, '值'), h('span', null, '')), headerRows.length
+            ? headerRows.map((row, index) => h('div', { className: 'pcs-header-row', key: 'custom-header-' + index }, h('input', {
+                className: 'pcs-control pcs-header-name' + (headerProblem ? ' is-invalid' : ''),
+                value: row.name, spellCheck: false, placeholder: 'originator', disabled: blocked,
+                'aria-label': '第 ' + (index + 1) + ' 个请求头名称',
+                onChange: (event) => {
+                    const next = headerRows.map((item, at) => (at === index ? { name: event.currentTarget.value, value: item.value } : item));
+                    patchFor(selectedProvider.id, { headerRows: next });
+                },
+            }), h('input', {
+                className: 'pcs-control pcs-header-value',
+                value: row.value, spellCheck: false, placeholder: '值', disabled: blocked,
+                'aria-label': (row.name || '第 ' + (index + 1) + ' 个请求头') + ' 的取值',
+                onChange: (event) => {
+                    const next = headerRows.map((item, at) => (at === index ? { name: item.name, value: event.currentTarget.value } : item));
+                    patchFor(selectedProvider.id, { headerRows: next });
+                },
+            }), h('button', {
+                type: 'button', className: 'pcs-button pcs-header-remove',
+                title: '删除这一行', 'aria-label': '删除 ' + (row.name || '第 ' + (index + 1) + ' 个请求头'),
+                disabled: blocked,
+                onClick: () => patchFor(selectedProvider.id, { headerRows: headerRows.filter((_, at) => at !== index) }),
+            }, h('span', { 'aria-hidden': true }, '✕'))))
+            : h('p', { className: 'pcs-headers-empty' }, '还没有自定义请求头，点下面按钮添加。')), h('div', { className: 'pcs-headers-actions' }, button('+ 添加请求头', () => patchFor(selectedProvider.id, { headerRows: [...headerRows, { name: '', value: '' }] }), { disabled: blocked })), headerProblem
             ? h('p', { className: 'pcs-field-error', role: 'alert' }, headerProblem)
-            : h('p', { className: 'pcs-field-hint' }, '连接、鉴权、Cookie 与传输层头不可覆盖；最多 64 项，保存后立即生效。')))
+            : h('p', { className: 'pcs-field-hint' }, '名称为标准 HTTP 头字段，originator、user-agent 等身份头可覆盖；连接、鉴权、Cookie 与传输层头不可覆盖，最多 64 项。')))
         : null;
     const overview = snapshot ? h('aside', { className: 'pcs-overview', 'aria-label': '运行概况' }, h('div', { className: 'pcs-overview-status ' + (transportActive ? 'is-ready' : 'is-waiting'), title: snapshot.runtime.detail }, h('span', { className: 'pcs-status-icon', 'aria-hidden': true }, transportActive ? '✓' : '·'), h('div', null, h('span', { className: 'pcs-overview-caption' }, '运行概况'), h('strong', null, statusLabel(snapshot.runtime.transport)))), h('div', { className: 'pcs-metric' }, h('span', null, '供应商'), h('strong', null, String(providers.length))), h('div', { className: 'pcs-metric' }, h('span', null, '模拟中'), h('strong', null, String(simulating.length))), h('div', { className: 'pcs-metric' }, h('span', null, '当前并发'), h('strong', null, concurrencyStat ? concurrencyStat.active + ' / ' + concurrencyStat.limit : '—'))) : null;
     return h('section', { className: 'pcs-root', 'aria-labelledby': fieldId + '-title', 'aria-busy': blocked }, h('style', null, styles_js_1.PANEL_CSS + cache_styles_js_1.CACHE_CSS), h('header', { className: 'pcs-hero' }, h('div', { className: 'pcs-brand-lockup' }, h('img', { className: 'pcs-brand-logo', src: brand_js_1.LOGO_DATA_URI, alt: '', width: 44, height: 44, draggable: false }), h('div', null, h('div', { className: 'pcs-eyebrow' }, 'DSH PLUGIN · WIRE IDENTITY'), h('h2', { className: 'pcs-title', id: fieldId + '-title' }, slots_js_1.PANEL_TITLE, h('span', { className: 'pcs-version' }, 'v' + types_js_1.PLUGIN_VERSION)), h('p', { className: 'pcs-subtitle' }, '供应商配置与缓存表现，一屏掌握。'))), h('div', { className: 'pcs-header-actions' }, notice ? h('span', { className: 'pcs-notice', role: 'status' }, notice) : null, h('button', { type: 'button', className: 'pcs-button pcs-refresh', disabled: blocked, onClick: () => { void run('refresh', { action: 'state' }); } }, busy === 'refresh' ? h('span', { className: 'pcs-spin', 'aria-hidden': true }) : h('span', { 'aria-hidden': true }, '↻'), busy === 'refresh' ? '刷新中…' : '刷新'))), snapshot ? h('div', { className: 'pcs-current' + (simulating.length ? '' : ' pcs-current-idle') }, h('span', { className: 'pcs-current-heading' }, h('span', { className: 'pcs-live-dot', 'aria-hidden': true }), '当前模拟'), simulating.length ? simulating.map(({ provider, rule }) => h('button', { type: 'button', key: provider.id, className: 'pcs-current-chip', disabled: blocked,
@@ -1122,8 +1136,8 @@ exports.defaultProfileId = defaultProfileId;
 exports.parseModelIds = parseModelIds;
 exports.ruleToDraft = ruleToDraft;
 exports.setDraftClient = setDraftClient;
-exports.headerLines = headerLines;
-exports.parseHeaderLines = parseHeaderLines;
+exports.headerRowsFrom = headerRowsFrom;
+exports.parseHeaderRows = parseHeaderRows;
 exports.isDraftDirty = isDraftDirty;
 exports.parseOverrides = parseOverrides;
 exports.parseConcurrency = parseConcurrency;
@@ -1274,8 +1288,8 @@ function ruleToDraft(rule, profiles) {
     const overrides = visibleOverrides(rule?.overrides);
     const instructionsText = overrides.instructions ?? '';
     delete overrides.instructions;
-    // Custom headers own a dedicated editor; keep them out of the advanced JSON so both cannot drift.
-    const headersText = headerLines(overrides.extraHeaders);
+    // Custom headers own a dedicated row editor; keep them out of the advanced JSON so both cannot drift.
+    const headerRows = headerRowsFrom(overrides.extraHeaders);
     delete overrides.extraHeaders;
     return {
         client,
@@ -1283,7 +1297,7 @@ function ruleToDraft(rule, profiles) {
         restrictModels: Boolean(rule?.modelIds?.length),
         modelIdsText: rule?.modelIds?.join('\n') ?? '',
         overridesText: JSON.stringify(overrides, null, 2),
-        headersText,
+        headerRows,
         instructionsText,
         concurrencyText: rule?.concurrency ? String(rule.concurrency) : '',
         concurrencyMode: rule?.concurrencyMode === 'reject' ? 'reject' : 'queue',
@@ -1294,31 +1308,31 @@ function setDraftClient(draft, client, profiles) {
         return draft;
     return { ...draft, client, profile: client === 'none' ? '' : defaultProfileId(profiles, client) };
 }
-/** Renders stored custom headers as one `Name: Value` per line, sorted for a stable draft. */
-function headerLines(headers) {
+/** Stored custom headers become row-editor entries, sorted for a stable draft. */
+function headerRowsFrom(headers) {
     if (!headers)
-        return '';
-    return Object.keys(headers).sort((a, b) => a.localeCompare(b)).map(key => key + ': ' + headers[key]).join('\n');
+        return [];
+    return Object.keys(headers).sort((a, b) => a.localeCompare(b)).map(name => ({ name, value: headers[name] }));
 }
-/** Parses the panel's header editor; blank lines and `#` comments are skipped. */
-function parseHeaderLines(text) {
+/** Validates the row editor; a row with both fields blank is ignored, a name without a value is not. */
+function parseHeaderRows(rows) {
     const entries = [];
     const seen = new Set();
-    for (const raw of text.split(/\r?\n/)) {
-        const line = raw.trim();
-        if (!line || line.startsWith('#'))
+    for (const row of rows) {
+        const name = row.name.trim();
+        const value = row.value.trim();
+        if (!name && !value)
             continue;
-        const at = line.indexOf(':');
-        if (at <= 0)
-            throw new DraftValidationError('自定义请求头每行应为 Name: Value 形式。');
-        const name = line.slice(0, at).trim();
-        const value = line.slice(at + 1).trim();
+        if (!name)
+            throw new DraftValidationError('请求头名称不能为空；请填写名称或删除这一行。');
         if (!editableIdentityHeader(name))
             throw new DraftValidationError('请求头 ' + name + ' 不是可自定义的公开头名（连接、鉴权与凭证字段不可覆盖）。');
         if (!value)
             throw new DraftValidationError('请求头 ' + name + ' 缺少取值。');
         if (value.length > 4096)
             throw new DraftValidationError('请求头 ' + name + ' 的取值超过 4096 字符。');
+        if (/[\r\n]/.test(value))
+            throw new DraftValidationError('请求头 ' + name + ' 的取值不能包含换行。');
         const folded = name.toLowerCase();
         if (seen.has(folded))
             throw new DraftValidationError('请求头 ' + name + ' 重复填写。');
@@ -1329,13 +1343,13 @@ function parseHeaderLines(text) {
         throw new DraftValidationError('自定义请求头最多 64 项。');
     return entries.length ? Object.fromEntries(entries) : undefined;
 }
-function headerKey(text) {
+function headerKey(rows) {
     try {
-        const parsed = parseHeaderLines(text);
+        const parsed = parseHeaderRows(rows);
         return parsed ? Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b)) : [];
     }
     catch {
-        return ['invalid-headers', text];
+        return ['invalid-headers', rows.map(row => [row.name, row.value])];
     }
 }
 function stableValue(value) {
@@ -1357,7 +1371,7 @@ function draftKey(draft) {
         overrides = ['invalid-json', draft.overridesText];
     }
     return JSON.stringify([draft.client, draft.profile.trim(), draft.restrictModels,
-        draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, headerKey(draft.headersText),
+        draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, headerKey(draft.headerRows),
         draft.instructionsText, concurrency, draft.concurrencyMode]);
 }
 function isDraftDirty(draft) { return draftKey(draft.form) !== draftKey(draft.baseline); }
@@ -1460,10 +1474,10 @@ function draftToRule(draft, profiles) {
         rule.modelIds = models;
     }
     const overrides = parseOverrides(draft.overridesText, draft.instructionsText);
-    const headers = parseHeaderLines(draft.headersText);
+    const headers = parseHeaderRows(draft.headerRows);
     if (headers) {
         if (overrides?.extraHeaders)
-            throw new DraftValidationError('自定义请求头请填写在「自定义请求头」文本框中，不要同时写进高级覆盖 JSON。');
+            throw new DraftValidationError('自定义请求头请填写在「自定义请求头」行编辑器里，不要同时写进高级覆盖 JSON。');
         if (overrides) {
             overrides.extraHeaders = headers;
             rule.overrides = overrides;
@@ -2083,8 +2097,16 @@ exports.PANEL_CSS = String.raw `
 }
 @media (max-width: 900px), (max-height: 760px) { .pcs-root { padding: 14px 18px; } }
 @media (max-width: 520px) { .pcs-root { padding: 14px 12px; } }
-.pcs-root .pcs-headers-input { min-height: 96px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.65; resize: vertical; }
-.pcs-root .pcs-headers-input.is-invalid { border-color: #d9534f; }
+.pcs-root .pcs-headers-body { display: flex; flex-direction: column; gap: 10px; }
+.pcs-root .pcs-header-list { display: flex; flex-direction: column; gap: 6px; }
+.pcs-root .pcs-header-columns, .pcs-root .pcs-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) 34px; gap: 8px; align-items: center; }
+.pcs-root .pcs-header-columns { padding: 0 2px 1px; color: var(--pcs-muted); font-size: 11px; letter-spacing: .02em; }
+.pcs-root .pcs-header-name, .pcs-root .pcs-header-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.pcs-root .pcs-header-name.is-invalid { border-color: #d9534f; }
+.pcs-root .pcs-header-remove { min-width: 34px; padding: 5px 0; color: var(--pcs-muted); }
+.pcs-root .pcs-header-remove:hover:not(:disabled) { color: #d9534f; }
+.pcs-root .pcs-headers-empty { margin: 0; color: var(--pcs-muted); font-size: 11px; }
+.pcs-root .pcs-headers-actions { display: flex; }
 .pcs-root .pcs-field-hint { margin-top: 6px; color: var(--pcs-muted); font-size: 11px; line-height: 1.5; }
 .pcs-root .pcs-field-error { margin-top: 6px; color: #d9534f; font-size: 11px; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) { .pcs-root *, .pcs-root *::before, .pcs-root *::after { animation: none !important; transition: none !important; } }

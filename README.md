@@ -16,7 +16,7 @@
 **更新内容**
 
 - 新增客户端 **Antigravity**（`antigravity/cli/1.5.17`）：将 Anthropic Messages / OpenAI Responses / Chat Completions 请求转换为 Gemini `v1internal:streamGenerateContent` 形态——`User-Agent: antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`、请求体 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…`、`generationConfig` 与 `thinkingConfig` 按模型档位映射、模型别名路由（如 `gemini-3.5-flash` → `gemini-3-flash-agent` + 后缀），响应侧把 Gemini JSON/SSE 回译成原协议（含 thinking 块与工具调用）。
-- **自定义请求头**：面板新增「自定义请求头」卡片，按 `名称: 值` 每行一条填写，随选中供应商的伪装请求逐字带上（`accept`、`content-type`、`host` 等传输保留名与凭证类私有名会被拒绝，最多 64 项）。
+- **自定义请求头**：面板新增「自定义请求头」卡片，按行填写（左列名称、右列值，末尾「+ 添加请求头」增行、✕ 删行），随选中供应商的伪装请求逐字带上（`accept`、`content-type`、`host` 等传输保留名与凭证类私有名会被拒绝，最多 64 项）。
 - 修复：伪装为 Antigravity 后监听面板偶发「服务状态格式有误」——面板协议白名单补上 `gemini-generate-content`。
 
 **验证结果**
@@ -199,7 +199,7 @@ pnpm run pack
 1. 在 DSH 原有「模型 / 供应商」设置里配置好供应商与模型。
 2. 打开左侧栏「客户端模拟」，面板默认不列出供应商；点「新增供应商」从 DSH 已配置的供应商中逐个加入（最多 5 个）。
 3. 在目标供应商所在行，把「模拟客户端」选为 `Claude Code`、`Codex`、`Antigravity` 或「原样请求」；可同时修改多行。
-4. （可选）在「自定义请求头」卡片填写请求头（每行一个 `名称: 值`），随选中供应商的伪装请求逐字带上；有错误时输入框标红并提示原因。
+4. （可选）在「自定义请求头」卡片按行填写请求头（每行左侧填名称、右侧填值，「+ 添加请求头」增行），随选中供应商的伪装请求逐字带上；有错误时输入框标红并提示原因。
 4. 在同一行填写「并发上限」（`0` = 不限制，范围 1–64）并选择超出时「排队」或「报错」，每个供应商独立生效。
 5. 点顶部「保存更改」或「保存全部」。顶部「当前模拟」显示所有启用中的供应商，右侧同步展示运行概况及缓存指标。
 

@@ -20,7 +20,7 @@ pnpm run pack          # 生成 release/*.tgz
 | --- | --- |
 | `pnpm run typecheck` | 通过，无错误 |
 | `pnpm run build` | `Built host ESM and browser ModuleLoader bundle (11 local modules).` |
-| `pnpm test` | **340 / 340 通过**，0 失败，约 1.7s（含 Antigravity 转换、Gemini 用量与回译、自定义请求头文本解析与拦截） |
+| `pnpm test` | **340 / 340 通过**，0 失败，约 1.7s（含 Antigravity 转换、Gemini 用量与回译、自定义请求头行编辑器解析与拦截） |
 | `pnpm run test:runtime` | **10 / 10 通过**，用实际抽取的 Cordis 4.1.0 与 LlmRuntime 0.2.2-rc.5 跑通挂载（需先按第 1 节抽取运行时到 `evidence/`，该目录不入库） |
 
 复现命令必须包含构建步骤：`pnpm test` 自带 `node scripts/build.mjs`，直接 `node --test build/...` 会用到过期产物。
@@ -34,7 +34,7 @@ pnpm run pack          # 生成 release/*.tgz
 | `test/core.test.ts` | 档案固定、Codex 模板 SHA256 与字节数、版本一致性、`none`/模型不匹配零副作用、Claude 头体完整结构、metadata 保留、日期归一化、cache 断点上限、工具名结构化剥离与冲突、三协议互转、Codex 模板注入、跨协议图片/PDF、错误路径、Antigravity 转换（fingerprint/请求外壳/模型路由）、extraHeaders 断言、SOURCE 与兼容 profile 分支差异 |
 | `test/usage.test.ts` | Gemini generateContent 用量（candidates+thoughts、SSE EOF 完结、非法计数缺席）、三协议用量解析、stop 映射 |
 | `test/host.test.ts` | 配置与 revision 冲突、provider 发现、协议路由、作用域短路、原子变换、async generator 作用域、transport lease 引用计数、监听脱敏、RPC HTTP 端点、**本地捕获端点端到端** |
-| `test/client.test.ts` | 设置面板槽位注册、供应商选择、模型 ID 解析、脱敏投影、脏状态与草稿、RPC 同源与修订、监听投影脱敏、自定义请求头（公开名透传 / 保留名与私有名拒绝） |
+| `test/client.test.ts` | 设置面板槽位注册、供应商选择、模型 ID 解析、脱敏投影、脏状态与草稿、RPC 同源与修订、监听投影脱敏、自定义请求头行编辑器（公开名透传、空名与缺值、重复名、保留名与私有名拒绝） |
 | `test/response.test.ts` | 三协议 JSON / SSE 回译、Gemini JSON/SSE 桥（thinking 签名、工具调用、EOF usage）、并行工具分片、usage/stop/cache、UTF-8/CRLF/EOF、取消传播、事件大小上限、终态快照预算 |
 | `test/bundle.test.ts` | 编译产物能被 ModuleLoader 加载、默认 apply 注册、无槽位时不伪造 DOM |
 | `test/listener-privacy.test.mjs` | 监听日志不改变出站请求、id 本地化、同一脱敏常量 |

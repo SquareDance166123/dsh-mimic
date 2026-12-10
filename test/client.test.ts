@@ -535,29 +535,33 @@ test('concurrency reject mode round-trips through the draft', () => {
   assert.equal(ruleToDraft({ client: 'codex', profile: profiles[1].id, concurrency: 3 }, profiles).concurrencyMode, 'queue');
 });
 
-test('custom headers edit as Name: Value lines and land in extraHeaders', () => {
+test('custom headers edit as rows and land in extraHeaders', () => {
   const baseline = claudeDraft();
-  assert.equal(baseline.headersText, '');
-  const form = { ...baseline, headersText: '# note\nx-client-trace: on\n\nX-Request-Source:desktop' };
+  assert.deepEqual(baseline.headerRows, []);
+  const form = { ...baseline, headerRows: [{ name: 'x-client-trace', value: 'on' }, { name: '', value: '' }, { name: 'X-Request-Source', value: 'desktop' }] };
   assert.equal(isDraftDirty({ baseline, form }), true);
   assert.deepEqual(draftToRule(form, profiles).overrides, { extraHeaders: { 'x-client-trace': 'on', 'X-Request-Source': 'desktop' } });
-  // Spacing around the colon never counts as an edit.
-  assert.equal(isDraftDirty({ baseline: { ...baseline, headersText: 'x-a: 1' }, form: { ...baseline, headersText: 'x-a:1' } }), false);
+  // A freshly added blank row is not a change until it carries content.
+  assert.equal(isDraftDirty({ baseline, form: { ...baseline, headerRows: [{ name: '', value: '' }] } }), false);
+  // Whitespace inside a row never counts as an edit.
+  assert.equal(isDraftDirty({ baseline: { ...baseline, headerRows: [{ name: 'x-a', value: '1' }] }, form: { ...baseline, headerRows: [{ name: ' x-a ', value: ' 1 ' }] } }), false);
   const round = ruleToDraft({ client: 'claude-code', profile: profiles[0].id, overrides: { extraHeaders: { 'x-b': '2', 'x-a': '1' } } }, profiles);
-  assert.equal(round.headersText, 'x-a: 1\nx-b: 2');
+  assert.deepEqual(round.headerRows, [{ name: 'x-a', value: '1' }, { name: 'x-b', value: '2' }]);
   assert.equal(round.overridesText, '{}');
 });
 
-test('custom headers reject reserved, credential, malformed and duplicate names', () => {
+test('custom row headers reject reserved, credential, malformed and duplicate names', () => {
   const baseline = claudeDraft();
-  const at = (headersText: string) => draftToRule({ ...baseline, headersText }, profiles);
-  assert.throws(() => at('host: example.com'), DraftValidationError);
-  assert.throws(() => at('authorization: Bearer x'), DraftValidationError);
-  assert.throws(() => at('x-api-key: x'), DraftValidationError);
-  assert.throws(() => at('no-colon-line'), DraftValidationError);
-  assert.throws(() => at('x-a: 1\nX-A: 2'), DraftValidationError);
-  assert.throws(() => at(': value'), DraftValidationError);
-  assert.throws(() => at('x-a:   '), DraftValidationError);
-  assert.throws(() => draftToRule({ ...baseline, headersText: 'x-a: 1', overridesText: '{"extraHeaders":{"x-b":"2"}}' }, profiles), DraftValidationError);
-  assert.deepEqual(at('x-a: 1\nx-b: 2').overrides, { extraHeaders: { 'x-a': '1', 'x-b': '2' } });
+  const at = (...rows: [string, string][]) => draftToRule({ ...baseline, headerRows: rows.map(([name, value]) => ({ name, value })) }, profiles);
+  assert.throws(() => at(['host', 'example.com']), DraftValidationError);
+  assert.throws(() => at(['authorization', 'Bearer x']), DraftValidationError);
+  assert.throws(() => at(['x-api-key', 'x']), DraftValidationError);
+  assert.throws(() => at(['', 'orphan-value']), DraftValidationError);
+  assert.throws(() => at(['x-a', 'line\nbreak']), DraftValidationError);
+  assert.throws(() => at(['x-a', '1'], ['X-A', '2']), DraftValidationError);
+  assert.throws(() => at(['x-a', '']), DraftValidationError);
+  assert.throws(() => at(['bad name', '1']), DraftValidationError);
+  assert.throws(() => draftToRule({ ...baseline, headerRows: [{ name: 'x-a', value: '1' }], overridesText: '{"extraHeaders":{"x-b":"2"}}' }, profiles), DraftValidationError);
+  assert.deepEqual(at(['x-a', '1'], ['x-b', '2']).overrides, { extraHeaders: { 'x-a': '1', 'x-b': '2' } });
+  assert.deepEqual(at(['originator', 'pi']).overrides, { extraHeaders: { originator: 'pi' } });
 });

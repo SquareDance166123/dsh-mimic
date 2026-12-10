@@ -5,7 +5,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest,
   configuredProviders, createPanelApi, dirtyProviderIds, emptyEditorSession, isDraftDirty,
   isRevisionConflict, markRevisionConflict, panelProviders, reconcileState, redactText,
-  parseHeaderLines, removeProviderFromPanel, selectProvider, setDraftClient, simulatingRules, updateDraft,
+  parseHeaderRows, removeProviderFromPanel, selectProvider, setDraftClient, simulatingRules, updateDraft,
 } from './model.js';
 import type { PanelApi, PanelApiRequest, RuleDraft } from './model.js';
 import { PANEL_TITLE, registerClientUi, SLOT_SERVICE_ID } from './slots.js';
@@ -277,9 +277,10 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
 
   const selectedProvider = providers.find(provider => provider.id === session.selectedProviderId);
   const selectedDraft = selectedProvider ? session.drafts[selectedProvider.id] : undefined;
+  const headerRows = selectedDraft ? selectedDraft.form.headerRows : [];
   const headerProblem = (() => {
     if (!selectedDraft) return '';
-    try { parseHeaderLines(selectedDraft.form.headersText); return ''; }
+    try { parseHeaderRows(selectedDraft.form.headerRows); return ''; }
     catch (failure) { return failure instanceof Error ? failure.message : '请检查自定义请求头。'; }
   })();
   const headersCard = selectedProvider && selectedDraft && snapshot
@@ -288,23 +289,44 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
         h('div', null,
           h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'),
           h('h3', { id: fieldId + '-headers' }, '自定义请求头'),
-          h('p', { className: 'pcs-card-sub' }, '每行一个 Name: Value，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')),
+          h('p', { className: 'pcs-card-sub' }, '按「名称 / 值」逐行填写，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')),
         h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)),
-      h('div', { className: 'pcs-card-body' },
-        h('textarea', {
-          className: 'pcs-control pcs-headers-input' + (headerProblem ? ' is-invalid' : ''),
-          rows: 4, spellCheck: false, placeholder: 'x-request-source: desktop\nx-client-trace: on',
-          'aria-label': selectedProvider.label + ' 的自定义请求头',
-          'aria-invalid': headerProblem ? 'true' : undefined,
-          disabled: blocked,
-          value: selectedDraft.form.headersText,
-          onChange: (event: { currentTarget: { value: string } }) => {
-            patchFor(selectedProvider.id, { headersText: event.currentTarget.value });
-          },
-        }),
+      h('div', { className: 'pcs-card-body pcs-headers-body' },
+        h('div', { className: 'pcs-header-list' },
+          h('div', { className: 'pcs-header-columns', 'aria-hidden': true },
+            h('span', null, '请求头'), h('span', null, '值'), h('span', null, '')),
+          headerRows.length
+            ? headerRows.map((row, index) => h('div', { className: 'pcs-header-row', key: 'custom-header-' + index },
+              h('input', {
+                className: 'pcs-control pcs-header-name' + (headerProblem ? ' is-invalid' : ''),
+                value: row.name, spellCheck: false, placeholder: 'originator', disabled: blocked,
+                'aria-label': '第 ' + (index + 1) + ' 个请求头名称',
+                onChange: (event: { currentTarget: { value: string } }) => {
+                  const next = headerRows.map((item, at) => (at === index ? { name: event.currentTarget.value, value: item.value } : item));
+                  patchFor(selectedProvider.id, { headerRows: next });
+                },
+              }),
+              h('input', {
+                className: 'pcs-control pcs-header-value',
+                value: row.value, spellCheck: false, placeholder: '值', disabled: blocked,
+                'aria-label': (row.name || '第 ' + (index + 1) + ' 个请求头') + ' 的取值',
+                onChange: (event: { currentTarget: { value: string } }) => {
+                  const next = headerRows.map((item, at) => (at === index ? { name: item.name, value: event.currentTarget.value } : item));
+                  patchFor(selectedProvider.id, { headerRows: next });
+                },
+              }),
+              h('button', {
+                type: 'button', className: 'pcs-button pcs-header-remove',
+                title: '删除这一行', 'aria-label': '删除 ' + (row.name || '第 ' + (index + 1) + ' 个请求头'),
+                disabled: blocked,
+                onClick: () => patchFor(selectedProvider.id, { headerRows: headerRows.filter((_, at) => at !== index) }),
+              }, h('span', { 'aria-hidden': true }, '✕'))))
+            : h('p', { className: 'pcs-headers-empty' }, '还没有自定义请求头，点下面按钮添加。')),
+        h('div', { className: 'pcs-headers-actions' },
+          button('+ 添加请求头', () => patchFor(selectedProvider.id, { headerRows: [...headerRows, { name: '', value: '' }] }), { disabled: blocked })),
         headerProblem
           ? h('p', { className: 'pcs-field-error', role: 'alert' }, headerProblem)
-          : h('p', { className: 'pcs-field-hint' }, '连接、鉴权、Cookie 与传输层头不可覆盖；最多 64 项，保存后立即生效。')))
+          : h('p', { className: 'pcs-field-hint' }, '名称为标准 HTTP 头字段，originator、user-agent 等身份头可覆盖；连接、鉴权、Cookie 与传输层头不可覆盖，最多 64 项。')))
     : null;
 
   const overview = snapshot ? h('aside', { className: 'pcs-overview', 'aria-label': '运行概况' },
