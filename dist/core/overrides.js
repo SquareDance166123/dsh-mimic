@@ -13,7 +13,7 @@ const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const COMMON = new Set(['version', 'extraHeaders', 'accountId', 'deviceId']);
 const CLAUDE = new Set(['runtimeVersion', 'sdkVersion', 'beta', 'identity', 'metadataFormat']);
 const CODEX = new Set(['originator', 'instructions']);
-const ANTI = new Set(['os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim']);
+const ANTI = new Set(['os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format']);
 function record(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -63,6 +63,18 @@ export function validateProfileOverrides(value, client) {
         }
         if (key === 'thinking') {
             if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(String(val)))
+                fail(key);
+            continue;
+        }
+        if (key === 'format') {
+            if (val !== 'cloudcode' && val !== 'gemini')
+                fail(key);
+            continue;
+        }
+        if (key === 'path') {
+            if (typeof val !== 'string' || !val.length || val.length > 2048 || /\s/.test(val))
+                fail(key);
+            if (!(val.startsWith('/') || /^https?:\/\//i.test(val)))
                 fail(key);
             continue;
         }

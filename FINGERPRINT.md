@@ -107,7 +107,7 @@
 | 1 | `version: '1.5.17'` | `src/core/profiles.ts:125` | UA 版本段 + 面板展示 | UA 与目标版本不符，被网关识别 |
 | 2 | `cl: '982146307'` + `os`/`arch` | `src/core/profiles.ts:127` | UA 的 `cl=` 段与 `os_type`/`arch` | 与真实 CLI 安装环境不匹配 |
 | 3 | `authMethod: 'consumer'` | `src/core/profiles.ts:127` | UA `auth_method=consumer` | 认证方式与目标客户端不符 |
-| 4 | `endpoint` + `path` | `src/core/profiles.ts:128-129` | URL `{origin}{path}`（`transform.ts:223`） | 端点/路径与真实客户端不同 → 路由失败 |
+| 4 | `endpoint` + `path` | `src/core/profiles.ts:128-130` | URL `{origin}{path}`（`transform.ts:223-226`），可被 overrides `path`/`format` 覆盖 | 端点/路径与真实客户端不同 → 路由失败（中转站无 `/v1internal` 面时 404，见 3.5） |
 | 5 | `thinking` | `src/core/profiles.ts:130` | 模型路由档位（`gemini.ts:9`）与 `thinkingConfig`（`gemini.ts:36`） | 思考预算/模型档位偏离 |
 | 6 | `projectId`/`xClient`/`aim`（默认空串） | `src/core/profiles.ts:130` | `project` 字段与 `x-goog-api-client`/`client-metadata` 头 | 填入非空值即暴露自定义痕迹 |
 | 7 | 路由表 `requestModelId` / `maxOutputTokensFor` / `thinkingConfigFor` | `src/core/gemini.ts:9-51` | 运行模型别名与 token/思考预算 | 模型名与真实 agy 路由不一致 |
@@ -127,6 +127,20 @@
 2. `request.generationConfig`：`temperature`（透传）、`maxOutputTokens`（`maxOutputTokensFor`，`:23-34`）、`thinkingConfig`（`thinkingConfigFor`，`:36-51`）
 3. `request.labels`：`{last_step_index, request_id, trajectory_id, used_claude, used_non_gemini_model}`（`:274`）
 4. `systemInstruction` 仅在有 system 文本时设：`{role:'user', parts:[{text}]}`（`:276`）
+
+### 3.5 接口形态：Cloud Code 与 Gemini 原生
+
+Antigravity 原生只走 Cloud Code 的 `/v1internal:streamGenerateContent`，但第三方中转（new-api 系网关等）通常只提供 Gemini 原生 `/v1beta/models/{model}:streamGenerateContent`，请求 `/v1internal` 直接 404（`Invalid URL (POST /v1internal:streamGenerateContent)`）。因此把「端点形态」做成供应商级 overrides：
+
+| overrides | 默认 | 作用 |
+| --- | --- | --- |
+| `format` | `cloudcode` | `cloudcode` 用 `ANTIGRAVITY_PATHS.cloudcode`（`/v1internal:streamGenerateContent?alt=sse`）+ Cloud Code 外壳；`gemini` 用 `/v1beta/models/{model}:streamGenerateContent?alt=sse` + 纯 Gemini 体 |
+| `path` | 空 | 显式覆盖路径，支持 `{model}` 占位符（替换为 `requestModelId()` 的结果）与绝对 `http(s)://` URL（打非标准中转路径） |
+
+- 路径拼装在 `src/core/transform.ts:223-226`：`profile.path.replace(/\{model\}/g, encodeURIComponent(wireModel))`，绝对 URL 直接用，否则 `srcUrl.origin + path`；`wireModel` 取源请求 `body.model`（缺省回落到 `identity.modelId`）再经 `requestModelId()` 路由。
+- `format:'gemini'` 时 `toGemini()` 提前返回 `{contents, generationConfig, tools?, toolConfig?, systemInstruction?}`，不写 `project/model/requestType/userAgent/requestId/request/labels/sessionId`——Gemini 原生 API 会拒绝未知字段。
+- 头层不变：UA 仍是 `antigravity/cli/1.5.17 (…; cl=982146307; auth_method=consumer)`，中转侧看到的客户端指纹依然是 Antigravity，只是端点面不同。
+- 校验三处同步：`src/host/config.ts`（`INVALID_OVERRIDES`）、`src/core/overrides.ts`（`ANTI` 集合 + `format`/`path` 逐键校验）、`src/client/model.ts`（`parseOverrides` 白名单 `path`/`format`）。
 
 ---
 

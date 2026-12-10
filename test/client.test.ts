@@ -9,7 +9,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest, panelProviders,
   removeProviderFromPanel, buildSaveRequest, buildSaveRequestFor,
   configuredProviders, createPanelApi, defaultProfileId, dirtyProviderIds, DraftValidationError, draftProblem,
-  draftToRule, emptyEditorSession, isDraftDirty, isRevisionConflict, markRevisionConflict,
+  draftFormat, setDraftFormat, draftToRule, emptyEditorSession, isDraftDirty, isRevisionConflict, markRevisionConflict,
   PanelRpcError, parseModelIds, parseOverrides, profilesForClient, projectPanelState,
   reconcileState, redactListenerEntry, redactText, redactUrl, redactValue, restoreSelectedDraft,
   ruleToDraft, selectProvider, setDraftClient, simulatingRules, trackedProviders, updateDraft, visibleOverrides,
@@ -564,4 +564,19 @@ test('custom row headers reject reserved, credential, malformed and duplicate na
   assert.throws(() => draftToRule({ ...baseline, headerRows: [{ name: 'x-a', value: '1' }], overridesText: '{"extraHeaders":{"x-b":"2"}}' }, profiles), DraftValidationError);
   assert.deepEqual(at(['x-a', '1'], ['x-b', '2']).overrides, { extraHeaders: { 'x-a': '1', 'x-b': '2' } });
   assert.deepEqual(at(['originator', 'pi']).overrides, { extraHeaders: { originator: 'pi' } });
+});
+
+test('antigravity surface selector round-trips through the advanced overrides JSON', () => {
+  const base = { ...claudeDraft(), client: 'antigravity' as const };
+  assert.equal(draftFormat(base), 'cloudcode');
+  const gemini = setDraftFormat(base, 'gemini');
+  assert.equal(draftFormat(gemini), 'gemini');
+  assert.deepEqual(JSON.parse(gemini.overridesText), { format: 'gemini' });
+  assert.equal(draftFormat(setDraftFormat(gemini, 'cloudcode')), 'cloudcode');
+  assert.equal(setDraftFormat(gemini, 'cloudcode').overridesText, '{}');
+  const parsed = parseOverrides('{"format":"gemini","path":"/v1beta/models/{model}:streamGenerateContent?alt=sse"}', '');
+  assert.deepEqual(parsed, { format: 'gemini', path: '/v1beta/models/{model}:streamGenerateContent?alt=sse' });
+  assert.throws(() => parseOverrides('{"format":"rest"}', ''), DraftValidationError);
+  assert.throws(() => parseOverrides('{"path":"v1beta"}', ''), DraftValidationError);
+  assert.equal(isDraftDirty({ baseline: base, form: gemini }), true);
 });

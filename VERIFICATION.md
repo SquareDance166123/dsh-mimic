@@ -20,7 +20,7 @@ pnpm run pack          # 生成 release/*.tgz
 | --- | --- |
 | `pnpm run typecheck` | 通过，无错误 |
 | `pnpm run build` | `Built host ESM and browser ModuleLoader bundle (11 local modules).` |
-| `pnpm test` | **340 / 340 通过**，0 失败，约 1.7s（含 Antigravity 转换、Gemini 用量与回译、自定义请求头行编辑器解析与拦截） |
+| `pnpm test` | **342 / 342 通过**，0 失败，约 1.6s（含 Antigravity 转换、`format/path` 接口形态切换、Gemini 用量与回译、自定义请求头行编辑器解析与拦截） |
 | `pnpm run test:runtime` | **10 / 10 通过**，用实际抽取的 Cordis 4.1.0 与 LlmRuntime 0.2.2-rc.5 跑通挂载（需先按第 1 节抽取运行时到 `evidence/`，该目录不入库） |
 
 复现命令必须包含构建步骤：`pnpm test` 自带 `node scripts/build.mjs`，直接 `node --test build/...` 会用到过期产物。

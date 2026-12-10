@@ -1067,7 +1067,13 @@ function ProviderClientPanel({ api: providedApi } = {}) {
         }
     })();
     const headersCard = selectedProvider && selectedDraft && snapshot
-        ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' }, h('div', { className: 'pcs-card-head' }, h('div', null, h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'), h('h3', { id: fieldId + '-headers' }, '自定义请求头'), h('p', { className: 'pcs-card-sub' }, '按「名称 / 值」逐行填写，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')), h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)), h('div', { className: 'pcs-card-body pcs-headers-body' }, h('div', { className: 'pcs-header-list' }, h('div', { className: 'pcs-header-columns', 'aria-hidden': true }, h('span', null, '请求头'), h('span', null, '值'), h('span', null, '')), headerRows.length
+        ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' }, h('div', { className: 'pcs-card-head' }, h('div', null, h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'), h('h3', { id: fieldId + '-headers' }, '自定义请求头'), h('p', { className: 'pcs-card-sub' }, '按「名称 / 值」逐行填写，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')), h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)), h('div', { className: 'pcs-card-body pcs-headers-body' }, selectedDraft.form.client === 'antigravity'
+            ? h('label', { className: 'pcs-format-field' }, h('span', { className: 'pcs-format-label' }, '接口形态'), h('select', { className: 'pcs-control pcs-format-select', value: (0, model_js_1.draftFormat)(selectedDraft.form), disabled: blocked,
+                'aria-label': selectedProvider.label + ' 的 antigravity 接口形态',
+                onChange: (event) => {
+                    patchFor(selectedProvider.id, (0, model_js_1.setDraftFormat)(selectedDraft.form, event.currentTarget.value === 'gemini' ? 'gemini' : 'cloudcode'));
+                } }, h('option', { value: 'cloudcode' }, 'Cloud Code · /v1internal（原生 Antigravity）'), h('option', { value: 'gemini' }, 'Gemini 原生 · /v1beta（第三方中转）')), h('span', { className: 'pcs-format-hint' }, '中转站只提供 Gemini 原生接口时选第二项。'))
+            : null, h('div', { className: 'pcs-header-list' }, h('div', { className: 'pcs-header-columns', 'aria-hidden': true }, h('span', null, '请求头'), h('span', null, '值'), h('span', null, '')), headerRows.length
             ? headerRows.map((row, index) => h('div', { className: 'pcs-header-row', key: 'custom-header-' + index }, h('input', {
                 className: 'pcs-control pcs-header-name' + (headerProblem ? ' is-invalid' : ''),
                 value: row.name, spellCheck: false, placeholder: 'originator', disabled: blocked,
@@ -1138,6 +1144,8 @@ exports.ruleToDraft = ruleToDraft;
 exports.setDraftClient = setDraftClient;
 exports.headerRowsFrom = headerRowsFrom;
 exports.parseHeaderRows = parseHeaderRows;
+exports.draftFormat = draftFormat;
+exports.setDraftFormat = setDraftFormat;
 exports.isDraftDirty = isDraftDirty;
 exports.parseOverrides = parseOverrides;
 exports.parseConcurrency = parseConcurrency;
@@ -1168,7 +1176,7 @@ const types_js_1 = require("../types.js");
 const cache_model_js_1 = require("./cache-model.js");
 exports.EDITABLE_OVERRIDE_KEYS = [
     'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-    'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim',
+    'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format',
 ];
 const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'];
 const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'];
@@ -1343,6 +1351,33 @@ function parseHeaderRows(rows) {
         throw new DraftValidationError('自定义请求头最多 64 项。');
     return entries.length ? Object.fromEntries(entries) : undefined;
 }
+/** Panel surface selector: stored inside the advanced overrides JSON, not a draft field of its own. */
+function draftFormat(draft) {
+    try {
+        const parsed = JSON.parse(draft.overridesText || '{}');
+        return isObject(parsed) && parsed.format === 'gemini' ? 'gemini' : 'cloudcode';
+    }
+    catch {
+        return 'cloudcode';
+    }
+}
+function setDraftFormat(draft, format) {
+    let parsed;
+    try {
+        parsed = JSON.parse(draft.overridesText || '{}');
+    }
+    catch {
+        return draft;
+    }
+    if (!isObject(parsed))
+        return draft;
+    const next = { ...parsed };
+    if (format === 'cloudcode')
+        delete next.format;
+    else
+        next.format = format;
+    return { ...draft, overridesText: JSON.stringify(next, null, 2) };
+}
 function headerKey(rows) {
     try {
         const parsed = parseHeaderRows(rows);
@@ -1414,6 +1449,18 @@ function parseOverrides(text, instructions) {
         if (input.metadataFormat !== 'legacy' && input.metadataFormat !== 'json')
             throw new DraftValidationError('metadataFormat 应为 legacy 或 json。');
         result.metadataFormat = input.metadataFormat;
+    }
+    if (input.path !== undefined) {
+        const path = input.path;
+        if (typeof path !== 'string' || !path.trim() || /[\r\n]/.test(path) || path.length > 2048 || !(path.trim().startsWith('/') || /^https?:\/\//i.test(path.trim()))) {
+            throw new DraftValidationError('path（接口路径）应为以 / 开头的端点路径（可用 {model} 占位符）或以 http(s):// 开头的完整 URL。');
+        }
+        result.path = path.trim();
+    }
+    if (input.format !== undefined) {
+        if (input.format !== 'cloudcode' && input.format !== 'gemini')
+            throw new DraftValidationError('format（接口形态）应为 cloudcode 或 gemini。');
+        result.format = input.format;
     }
     if (input.thinking !== undefined) {
         if (typeof input.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(input.thinking))
@@ -2105,6 +2152,10 @@ exports.PANEL_CSS = String.raw `
 .pcs-root .pcs-header-name.is-invalid { border-color: #d9534f; }
 .pcs-root .pcs-header-remove { min-width: 34px; padding: 5px 0; color: var(--pcs-muted); }
 .pcs-root .pcs-header-remove:hover:not(:disabled) { color: #d9534f; }
+.pcs-root .pcs-format-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--pcs-line); border-radius: 10px; background: var(--pcs-surface-2); }
+.pcs-root .pcs-format-label { font-size: 11px; letter-spacing: .04em; color: var(--pcs-muted); text-transform: uppercase; }
+.pcs-root .pcs-format-select { flex: 1 1 260px; min-width: 0; }
+.pcs-root .pcs-format-hint { flex: 1 1 100%; font-size: 11px; color: var(--pcs-muted); }
 .pcs-root .pcs-headers-empty { margin: 0; color: var(--pcs-muted); font-size: 11px; }
 .pcs-root .pcs-headers-actions { display: flex; }
 .pcs-root .pcs-field-hint { margin-top: 6px; color: var(--pcs-muted); font-size: 11px; line-height: 1.5; }

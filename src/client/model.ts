@@ -47,7 +47,7 @@ export type FetchLike = (path: string, options: RequestInit) => Promise<Pick<Res
 
 export const EDITABLE_OVERRIDE_KEYS = [
   'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-  'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim',
+  'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format',
 ] as const;
 const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
 const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'] as const;
@@ -196,6 +196,21 @@ export function parseHeaderRows(rows: HeaderRow[]): Record<string, string> | und
   if (entries.length > 64) throw new DraftValidationError('自定义请求头最多 64 项。');
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
+/** Panel surface selector: stored inside the advanced overrides JSON, not a draft field of its own. */
+export function draftFormat(draft: RuleDraft): 'cloudcode' | 'gemini' {
+  try {
+    const parsed = JSON.parse(draft.overridesText || '{}');
+    return isObject(parsed) && parsed.format === 'gemini' ? 'gemini' : 'cloudcode';
+  } catch { return 'cloudcode'; }
+}
+export function setDraftFormat(draft: RuleDraft, format: 'cloudcode' | 'gemini'): RuleDraft {
+  let parsed: unknown;
+  try { parsed = JSON.parse(draft.overridesText || '{}'); } catch { return draft; }
+  if (!isObject(parsed)) return draft;
+  const next: Record<string, unknown> = { ...parsed };
+  if (format === 'cloudcode') delete next.format; else next.format = format;
+  return { ...draft, overridesText: JSON.stringify(next, null, 2) };
+}
 function headerKey(rows: HeaderRow[]): unknown {
   try {
     const parsed = parseHeaderRows(rows);
@@ -251,6 +266,17 @@ export function parseOverrides(text: string, instructions: string): ProfileOverr
   if (input.metadataFormat !== undefined) {
     if (input.metadataFormat !== 'legacy' && input.metadataFormat !== 'json') throw new DraftValidationError('metadataFormat 应为 legacy 或 json。');
     result.metadataFormat = input.metadataFormat;
+  }
+  if (input.path !== undefined) {
+    const path = input.path;
+    if (typeof path !== 'string' || !path.trim() || /[\r\n]/.test(path) || path.length > 2048 || !(path.trim().startsWith('/') || /^https?:\/\//i.test(path.trim()))) {
+      throw new DraftValidationError('path（接口路径）应为以 / 开头的端点路径（可用 {model} 占位符）或以 http(s):// 开头的完整 URL。');
+    }
+    result.path = path.trim();
+  }
+  if (input.format !== undefined) {
+    if (input.format !== 'cloudcode' && input.format !== 'gemini') throw new DraftValidationError('format（接口形态）应为 cloudcode 或 gemini。');
+    result.format = input.format;
   }
   if (input.thinking !== undefined) {
     if (typeof input.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(input.thinking)) throw new DraftValidationError('thinking 应为 off/minimal/low/medium/high/xhigh。');

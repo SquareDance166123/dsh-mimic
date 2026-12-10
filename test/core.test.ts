@@ -340,3 +340,16 @@ test('Antigravity from Responses keeps instructions as system text and rejects u
  assert.deepEqual(rows(obj(req.systemInstruction).parts).map(p=>p.text),['be helpful']);assert.deepEqual(rows(req.contents),[{'role':'user',parts:[{text:'hi'}]}]);
  assert.throws(()=>transformRequest(wire({model:'gemini-3.8-flash',input:[{type:'function_call_output',call_id:'x',output:'y'}]},'openai-responses'),ctx('openai-responses','antigravity')),code('UNMATCHED_TOOL_RESULT'));
 });
+
+test('Antigravity gemini format targets /v1beta with a plain generateContent body',()=>{
+ const b:JsonObject={model:'gemini-4-carbon',temperature:0.4,messages:[{role:'user',content:'hello'}]};
+ const r=transformRequest(wire(b,'anthropic-messages'),ctx('anthropic-messages','antigravity',{format:'gemini'}));
+ assert.equal(r.targetProtocol,'gemini-generate-content');
+ assert.equal(r.url,'https://gateway.example/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse');
+ const out=obj(r.body);assert.equal(out.project,undefined);assert.equal(out.requestType,undefined);assert.equal(out.userAgent,undefined);assert.equal(out.request,undefined);assert.equal(out.model,undefined);assert.equal(out.labels,undefined);
+ assert.deepEqual(rows(out.contents),[{role:'user',parts:[{text:'hello'}]}]);assert.equal(obj(out.generationConfig).temperature,0.4);
+ const explicit=transformRequest(wire({model:'gemini-4-carbon',messages:[{role:'user',content:'hi'}]},'anthropic-messages'),ctx('anthropic-messages','antigravity',{format:'gemini',path:'https://relay.example/gemini/v1beta/models/{model}:streamGenerateContent?alt=sse'}));
+ assert.equal(explicit.url,'https://relay.example/gemini/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse');
+ const cloudcode=transformRequest(wire({model:'gemini-4-carbon',messages:[{role:'user',content:'hi'}]},'anthropic-messages'),ctx('anthropic-messages','antigravity'));
+ assert.equal(cloudcode.url,'https://gateway.example/v1internal:streamGenerateContent?alt=sse');assert.equal(obj(cloudcode.body).requestType,'agent');
+});

@@ -105,6 +105,10 @@ test('rule validation rejects identity header credential suffixes and permits le
   assert.throws(() => validateRule({ client: 'claude-code', overrides: { extraHeaders: { accept: 'fixture' } } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_HEADERS');
   assert.throws(() => validateRule({ client: 'codex', overrides: { extraHeaders: { originator: 'line\r\ninjected' } } }));
   assert.throws(() => validateRule({ client: 'codex', profile: 'claude-code-2.1.63' }));
+  assert.equal(validateRule({ client: 'antigravity', overrides: { format: 'gemini' } }).overrides?.format, 'gemini');
+  assert.equal(validateRule({ client: 'antigravity', overrides: { path: '/v1beta/models/{model}:streamGenerateContent?alt=sse' } }).overrides?.path, '/v1beta/models/{model}:streamGenerateContent?alt=sse');
+  assert.throws(() => validateRule({ client: 'antigravity', overrides: { format: 'rest' } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_OVERRIDES');
+  assert.throws(() => validateRule({ client: 'antigravity', overrides: { path: 'v1beta/models' } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_OVERRIDES');
 });
 test('discovery uses configured provider ids, masks URL queries, deduplicates models, and tolerates failed catalogue', async () => {
   const { settings } = setup(); const providers = await discoverProviders(llm, settings);

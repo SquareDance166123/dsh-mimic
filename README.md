@@ -17,11 +17,13 @@
 
 - 新增客户端 **Antigravity**（`antigravity/cli/1.5.17`）：将 Anthropic Messages / OpenAI Responses / Chat Completions 请求转换为 Gemini `v1internal:streamGenerateContent` 形态——`User-Agent: antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`、请求体 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…`、`generationConfig` 与 `thinkingConfig` 按模型档位映射、模型别名路由（如 `gemini-3.5-flash` → `gemini-3-flash-agent` + 后缀），响应侧把 Gemini JSON/SSE 回译成原协议（含 thinking 块与工具调用）。
 - **自定义请求头**：面板新增「自定义请求头」卡片，按行填写（左列名称、右列值，末尾「+ 添加请求头」增行、✕ 删行），随选中供应商的伪装请求逐字带上（`accept`、`content-type`、`host` 等传输保留名与凭证类私有名会被拒绝，最多 64 项）。
+- **接口形态**：伪装为 Antigravity 时卡片顶部多一个「接口形态」选择——`Cloud Code · /v1internal`（原生 Antigravity 指纹，默认）或 `Gemini 原生 · /v1beta/models/{model}:streamGenerateContent`（第三方中转只提供 Gemini 原生接口时选它；请求体同时退化为纯 `contents/generationConfig`，去掉 Cloud Code 外壳）。
 - 修复：伪装为 Antigravity 后监听面板偶发「服务状态格式有误」——面板协议白名单补上 `gemini-generate-content`。
+- 修复：第三方中转（如 new-api 系网关）没有 Cloud Code 的 `/v1internal` 面，伪装 Antigravity 时报 `404 no body`——新增上面的「接口形态」开关后可直接切到 Gemini 原生端点。
 
 **验证结果**
 
-- TypeScript 检查通过，离线测试 **340/340** 通过（新增 Antigravity 转换、Gemini 用量与回译、自定义请求头用例）；`test:runtime` **10/10**。
+- TypeScript 检查通过，离线测试 **342/342** 通过（新增 Antigravity 转换、接口形态切换、Gemini 用量与回译、自定义请求头用例）；`test:runtime` **10/10**。
 
 ## 0.6.0 更新说明
 
@@ -199,7 +201,7 @@ pnpm run pack
 1. 在 DSH 原有「模型 / 供应商」设置里配置好供应商与模型。
 2. 打开左侧栏「客户端模拟」，面板默认不列出供应商；点「新增供应商」从 DSH 已配置的供应商中逐个加入（最多 5 个）。
 3. 在目标供应商所在行，把「模拟客户端」选为 `Claude Code`、`Codex`、`Antigravity` 或「原样请求」；可同时修改多行。
-4. （可选）在「自定义请求头」卡片按行填写请求头（每行左侧填名称、右侧填值，「+ 添加请求头」增行），随选中供应商的伪装请求逐字带上；有错误时输入框标红并提示原因。
+4. （可选）在「自定义请求头」卡片按行填写请求头（每行左侧填名称、右侧填值，「+ 添加请求头」增行），随选中供应商的伪装请求逐字带上；有错误时输入框标红并提示原因。模拟 Antigravity 时卡片顶部还能选「接口形态」：`Cloud Code`（默认）或 `Gemini 原生`（中转站无 `/v1internal` 面时用）。
 4. 在同一行填写「并发上限」（`0` = 不限制，范围 1–64）并选择超出时「排队」或「报错」，每个供应商独立生效。
 5. 点顶部「保存更改」或「保存全部」。顶部「当前模拟」显示所有启用中的供应商，右侧同步展示运行概况及缓存指标。
 
@@ -207,7 +209,7 @@ pnpm run pack
 
 - **Claude Code**：`User-Agent`（`claude-cli/<version> (external, cli)`）、`X-Stainless-*`、`Anthropic-Beta`、`X-App`、会话/请求标识；请求体 `system[0]` 计费归因块、`system[1]` 客户端标识、`cache_control` 断点、`metadata.user_id`（`user_<hex>_account_<uuid>_session_<uuid>`），以及结构性工具名映射。版本、Stainless runtime 版本、计费块 `cc_version` 必须同版本，任一漂移都会被网关识别。
 - **Codex**：`originator` / `User-Agent`（`codex_*`）、`session-id` / `thread-id` / `x-client-request-id` / `x-codex-beta-features` / `x-codex-window-id` 等头，以及 `instructions`（约 20K 字符的系统提示词，每次请求都带、可整体替换）。
-- **Antigravity**：`User-Agent`（`antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`）、Gemini `v1internal:streamGenerateContent` 端点与 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…` 外壳、模型别名路由与 `thinkingConfig` 档位映射；响应侧把 Gemini JSON/SSE 回译成原协议（thinking 块、工具调用、用量）。
+- **Antigravity**：`User-Agent`（`antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`）、Gemini `v1internal:streamGenerateContent`（或 `gemini` 形态的 `/v1beta/models/{model}:streamGenerateContent`）端点与 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…` 外壳、模型别名路由与 `thinkingConfig` 档位映射；响应侧把 Gemini JSON/SSE 回译成原协议（thinking 块、工具调用、用量）。
 - **日期隐写擦除**：真实 Claude Code 在非官方 base URL 下会把日期信息以隐写方式嵌入 system prompt，作为「是否经过代理」的信标，插件会对这段日期载体做归一化。
 - **None / 未配置供应商**：不读也不改 body/headers，不转换协议，原始 `fetch` 参数保持逐字节一致。
 

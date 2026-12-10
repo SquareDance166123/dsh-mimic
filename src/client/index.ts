@@ -5,7 +5,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest,
   configuredProviders, createPanelApi, dirtyProviderIds, emptyEditorSession, isDraftDirty,
   isRevisionConflict, markRevisionConflict, panelProviders, reconcileState, redactText,
-  parseHeaderRows, removeProviderFromPanel, selectProvider, setDraftClient, simulatingRules, updateDraft,
+  draftFormat, parseHeaderRows, removeProviderFromPanel, selectProvider, setDraftClient, setDraftFormat, simulatingRules, updateDraft,
 } from './model.js';
 import type { PanelApi, PanelApiRequest, RuleDraft } from './model.js';
 import { PANEL_TITLE, registerClientUi, SLOT_SERVICE_ID } from './slots.js';
@@ -292,6 +292,18 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
           h('p', { className: 'pcs-card-sub' }, '按「名称 / 值」逐行填写，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')),
         h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)),
       h('div', { className: 'pcs-card-body pcs-headers-body' },
+        selectedDraft.form.client === 'antigravity'
+          ? h('label', { className: 'pcs-format-field' },
+            h('span', { className: 'pcs-format-label' }, '接口形态'),
+            h('select', { className: 'pcs-control pcs-format-select', value: draftFormat(selectedDraft.form), disabled: blocked,
+              'aria-label': selectedProvider.label + ' 的 antigravity 接口形态',
+              onChange: (event: { currentTarget: { value: string } }) => {
+                patchFor(selectedProvider.id, setDraftFormat(selectedDraft.form, event.currentTarget.value === 'gemini' ? 'gemini' : 'cloudcode'));
+              } },
+            h('option', { value: 'cloudcode' }, 'Cloud Code · /v1internal（原生 Antigravity）'),
+            h('option', { value: 'gemini' }, 'Gemini 原生 · /v1beta（第三方中转）')),
+            h('span', { className: 'pcs-format-hint' }, '中转站只提供 Gemini 原生接口时选第二项。'))
+          : null,
         h('div', { className: 'pcs-header-list' },
           h('div', { className: 'pcs-header-columns', 'aria-hidden': true },
             h('span', null, '请求头'), h('span', null, '值'), h('span', null, '')),

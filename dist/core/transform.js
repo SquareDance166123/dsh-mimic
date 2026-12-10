@@ -5,7 +5,7 @@ import { array, cloneJson, isObject, object, ProtocolConversionError } from './j
 import { claudeBetas, resolveProfile } from './profiles.js';
 import { constructClaudeBillingHeader } from './billing.js';
 import { applyClientEffort, normalizeAdaptiveThinking, toAnthropic, toResponses } from './protocols.js';
-import { toGemini } from './gemini.js';
+import { requestModelId, toGemini } from './gemini.js';
 import { clearAnthropicCacheSlots, renameClaudeTools } from './tools.js';
 import { extraEntries, isIdentityHeader, isPrivateHeader } from './overrides.js';
 export { ProtocolConversionError } from './json.js';
@@ -270,8 +270,11 @@ export function transformRequest(input, context) {
     let url;
     const srcUrl = new URL(source.url);
     if (profile.client === 'antigravity') {
-        const q = profile.path.indexOf('?');
-        url = srcUrl.origin + (q >= 0 ? profile.path.slice(0, q) : profile.path) + (q >= 0 ? profile.path.slice(q) : '');
+        // The agy CLI talks to /v1internal; relays that only expose Gemini native get /v1beta through the format override.
+        const sourceModel = typeof source.body.model === 'string' ? source.body.model : context.identity.modelId;
+        const wireModel = requestModelId(sourceModel, profile.thinking);
+        const path = profile.path.replace(/\{model\}/g, encodeURIComponent(wireModel));
+        url = /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? path : srcUrl.origin + path;
     }
     else {
         url = canonicalUrl(source.url, source.protocol, target);

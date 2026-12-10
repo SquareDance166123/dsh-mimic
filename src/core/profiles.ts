@@ -35,7 +35,7 @@ export interface CodexProfile extends CommonProfile {
 export interface AntigravityProfile extends CommonProfile {
   client: 'antigravity';
   os: string; arch: string; cl: string; authMethod: string;
-  endpoint: string; path: string;
+  endpoint: string; path: string; format: 'cloudcode' | 'gemini';
   thinking: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   projectId: string; xClient: string; aim: string;
 }
@@ -121,12 +121,16 @@ const CODEX: CodexProfile = {
     ],
   },
 };
+const ANTIGRAVITY_PATHS = {
+  cloudcode: '/v1internal:streamGenerateContent?alt=sse',
+  gemini: '/v1beta/models/{model}:streamGenerateContent?alt=sse',
+} as const;
 const ANTIGRAVITY: AntigravityProfile = {
   id:'antigravity/cli/1.5.17',client:'antigravity',version:'1.5.17',
   label:'Antigravity CLI 1.5.17 · Gemini generateContent (agy)',
   os:'Windows',arch:'x86_64',cl:'982146307',authMethod:'consumer',
   endpoint:'https://daily-cloudcode-pa.googleapis.com',
-  path:'/v1internal:streamGenerateContent?alt=sse',
+  path:ANTIGRAVITY_PATHS.cloudcode,format:'cloudcode',
   thinking:'high',projectId:'',xClient:'',aim:'',extraHeaders:{},
   evidence:{
     kind:'reference-specification',captureVerified:false,
@@ -168,6 +172,7 @@ export function resolveProfile(rule: ProviderRule): ClientProfile {
     cache:{...base.cache},headers:{...base.headers},billing:{...base.billing,sampleIndices:[...base.billing.sampleIndices]}};
   if (base.client==='codex') return {...base,...common,client:'codex',originator:o.originator??base.originator,instructions:o.instructions??base.instructions};
   return {...base,...common,client:'antigravity',os:o.os??base.os,arch:o.arch??base.arch,cl:o.cl??base.cl,
+    path:o.path??(o.format==='gemini'?ANTIGRAVITY_PATHS.gemini:base.path),format:o.format??base.format,
     thinking:o.thinking??base.thinking,projectId:o.projectId??base.projectId,
     xClient:o.xClient??base.xClient,aim:o.aim??base.aim};
 }

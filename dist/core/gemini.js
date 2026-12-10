@@ -360,6 +360,17 @@ export function toGemini(body, source, profile, session, request) {
     const tcfg = geminiToolConfig(body.tool_choice);
     if (tcfg !== undefined)
         requestObj.toolConfig = tcfg;
+    // Gemini native surface (/v1beta): relays reject the Cloud Code envelope, so send plain generateContent.
+    if (profile.format === 'gemini') {
+        const plain = { contents, generationConfig: gc };
+        if (tools !== undefined)
+            plain.tools = tools;
+        if (tcfg !== undefined)
+            plain.toolConfig = tcfg;
+        if (system.length)
+            plain.systemInstruction = { role: 'user', parts: system.map(t => ({ text: t })) };
+        return plain;
+    }
     requestObj.sessionId = session;
     const labels = { last_step_index: String(Math.max(1, contents.length - 1)), request_id: request, trajectory_id: session, ...modelUsage(model) };
     requestObj.labels = labels;

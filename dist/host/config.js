@@ -82,6 +82,17 @@ export function validateRule(value) {
                 throw new RpcError('INVALID_OVERRIDES', 'metadataFormat 应为 legacy 或 json。');
             overrides.metadataFormat = value.overrides.metadataFormat;
         }
+        if (value.overrides.path !== undefined) {
+            const path = value.overrides.path;
+            if (!text(path, 2048) || /\s/.test(path) || !(path.startsWith('/') || /^https?:\/\//i.test(path)))
+                throw new RpcError('INVALID_OVERRIDES', 'path 应为以 / 开头的端点路径或以 http(s):// 开头的完整 URL。');
+            overrides.path = path;
+        }
+        if (value.overrides.format !== undefined) {
+            if (value.overrides.format !== 'cloudcode' && value.overrides.format !== 'gemini')
+                throw new RpcError('INVALID_OVERRIDES', 'format 应为 cloudcode 或 gemini。');
+            overrides.format = value.overrides.format;
+        }
         if (value.overrides.thinking !== undefined) {
             if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(String(value.overrides.thinking)))
                 throw new RpcError('INVALID_OVERRIDES', 'thinking 应为 off/minimal/low/medium/high/xhigh。');

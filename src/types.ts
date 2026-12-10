@@ -11,6 +11,8 @@ export interface ProfileOverrides {
   os?: string; arch?: string; cl?: string;
   thinking?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   projectId?: string; xClient?: string; aim?: string;
+  /** Antigravity target surface: cloudcode (/v1internal) or gemini (/v1beta models/{model}). */
+  path?: string; format?: 'cloudcode' | 'gemini';
   extraHeaders?: Record<string, string>;
 }
 export interface ProviderRule {
