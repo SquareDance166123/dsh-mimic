@@ -25,8 +25,8 @@ const claude=():JsonObject=>({model:'model-a',max_tokens:4096,system:[{type:'tex
 const codex=():JsonObject=>({model:'model-a',instructions:'original developer',input:[{role:'user',content:'original user'}]});
 
 test('profile inventory is pinned and explicitly not capture verified',()=>{
- const p=listProfiles();assert.equal(p.length,3);assert.equal(p[0].id,'claude-code/2.1.63-source');assert.equal(p[1].id,'claude-code/2.1.63');assert.equal(p[2].id,'codex-cli/0.107.0');assert.match(p[0].evidence,/SDK 0.74.0/);assert.equal(resolveProfile({client:'claude-code',profile:p[1].id}).evidence.kind,'reference-specification');assert.match(p[2].evidence,/not an observed full client capture/);
- p[0].version='mutation';assert.equal(listProfiles()[0].version,'2.1.63');const c=resolveProfile({client:'codex'});assert.equal(c.evidence.commit,'19f8797c0f62abecb347e817aac36d18c5fc554e');assert.equal(c.evidence.captureVerified,false);
+ const p=listProfiles();assert.equal(p.length,4);assert.equal(p[0].id,'claude-code/2.1.63-source');assert.equal(p[1].id,'claude-code/2.1.63');assert.equal(p[2].id,'codex-cli/0.107.0');assert.equal(p[3].id,'antigravity/cli/1.5.17');assert.match(p[0].evidence,/SDK 0.74.0/);assert.equal(resolveProfile({client:'claude-code',profile:p[1].id}).evidence.kind,'reference-specification');assert.match(p[2].evidence,/not an observed full client capture/);
+ p[0].version='mutation';assert.equal(listProfiles()[0].version,'2.1.63');const c=resolveProfile({client:'codex'});assert.equal(c.evidence.commit,'19f8797c0f62abecb347e817aac36d18c5fc554e');assert.equal(c.evidence.captureVerified,false);const g=resolveProfile({client:'antigravity'});assert.equal(g.id,'antigravity/cli/1.5.17');assert.equal((g as { endpoint?: string }).endpoint,'https://daily-cloudcode-pa.googleapis.com');assert.equal(g.evidence.kind,'reference-specification');
 });
 test('full public Codex prompt matches exact pinned SHA256 and byte count',()=>{
  assert.equal(createHash('sha256').update(CODEX_UPSTREAM_INSTRUCTIONS).digest('hex'),CODEX_PROMPT_SHA256);assert.equal(CODEX_PROMPT_SHA256,'1b3dd697043a7f613c691a3721a450251626685b3e97ac3ad3d35ea62758a31e');assert.equal(Buffer.byteLength(CODEX_UPSTREAM_INSTRUCTIONS),7589);assert.equal(CODEX_UPSTREAM_INSTRUCTIONS.length,7563);
@@ -223,8 +223,13 @@ test('independent core rejects private extraHeader suffixes without reflecting v
  for(const name of ['authorization','proxy-authorization','cookie','set-cookie','api-key','x-api-key','x-stainless-api-key','X-Stainless-ApiKey','x-stainless-api_key','x-codex-auth-token','x-stainless-secret','x-stainless-password','x-stainless-credential','x-stainless-account-id','x-stainless-device-id'])assert.throws(()=>transformRequest(wire(claude(),'anthropic-messages'),ctx('anthropic-messages','claude-code',{extraHeaders:{[name]:'private-sentinel-value'}})),e=>code('PRIVATE_OVERRIDE_HEADER')(e)&&e instanceof Error&&!e.message.includes('private-sentinel-value'));
 });
 test('independent extraHeaders enforce host bounds names strings and no control whitespace',()=>{
- const cases:unknown[]=[null,[],{'x-business':'v'},{'user-agent':3},{'user-agent':'line\r\nnext'},{'user-agent':' value '},Object.fromEntries(Array.from({length:65},(_,i)=>['x-stainless-n'+i,'v']))];
+ const cases:unknown[]=[null,[],{'user-agent':3},{'user-agent':'line\r\nnext'},{'user-agent':' value '},Object.fromEntries(Array.from({length:65},(_,i)=>['x-stainless-n'+i,'v']))];
  for(const value of cases)assert.throws(()=>transformRequest(wire(claude(),'anthropic-messages'),ctx('anthropic-messages','claude-code',{extraHeaders:value as Record<string,string>})),code('INVALID_EXTRA_HEADERS'));
+});
+test('custom extraHeaders apply verbatim while reserved transport names stay rejected',()=>{
+  const a=transformRequest(wire(claude(),'anthropic-messages'),ctx('anthropic-messages','claude-code',{extraHeaders:{'x-business':'v','x-custom':'y'}}));assert.equal(a.headers.get('x-business'),'v');assert.equal(a.headers.get('x-custom'),'y');
+  const b=transformRequest(wire({model:'gemini-3.5-flash',messages:[{role:'user',content:'hi'}]},'anthropic-messages'),ctx('anthropic-messages','antigravity',{extraHeaders:{'x-business':'v'}}));assert.equal(b.targetProtocol,'gemini-generate-content');assert.equal(b.headers.get('x-business'),'v');
+  for(const name of ['accept','content-type','host'])assert.throws(()=>transformRequest(wire(claude(),'anthropic-messages'),ctx('anthropic-messages','claude-code',{extraHeaders:{[name]:'v'}})),code('INVALID_EXTRA_HEADERS'));
 });
 test('independent structured overrides validate types versions beta tokens and active client scope',()=>{
  const bad:unknown[]=[{version:'bad'},{sdkVersion:'0.bad.0'},{runtimeVersion:'node-latest'},{identity:''},{beta:['same','same']},{beta:['with,comma']},{beta:[12]},{metadataFormat:'other'},{originator:'codex-only'},{instructions:'codex-only'},{unknown:'field'}];
@@ -317,4 +322,21 @@ test('SOURCE system grouping fails atomically rather than losing unmergeable blo
 
 test('other provider none remains unchanged after active provider transformation',()=>{
  const a=wire(claude(),'anthropic-messages');transformRequest(a,ctx('anthropic-messages'));const b=wire(claude(),'anthropic-messages'),c=ctx('anthropic-messages','none');c.identity.providerId='provider-b';const r=transformRequest(b,c);assert.equal(r.changed,false);assert.equal(r.body,b.body);assert.equal(r.headers,b.headers);assert.equal(b.headers.get('user-agent'),null);assert.equal(obj(a.body.metadata??{}).user_id,undefined);
+});
+
+test('Antigravity rewrites Anthropic messages to Gemini generateContent with agy fingerprints',()=>{
+ const b:JsonObject={model:'gemini-3.5-flash',temperature:0.6,system:[{type:'text',text:'be helpful'}],messages:[{role:'user',content:'hello'}],tools:[{name:'read_file',description:'read',input_schema:{type:'object',properties:{path:{type:'string'}}}}]},r=transformRequest(wire(b,'anthropic-messages'),ctx('anthropic-messages','antigravity'));
+ assert.equal(r.targetProtocol,'gemini-generate-content');assert.equal(r.url,'https://gateway.example/v1internal:streamGenerateContent?alt=sse');
+ assert.equal(r.headers.get('user-agent'),'antigravity/cli/1.5.17 (aidev_client; os_type=Windows; arch=x86_64; cl=982146307; auth_method=consumer)');assert.equal(r.headers.get('anthropic-version'),null);
+ const out=obj(r.body);assert.equal(out.model,'gemini-3-flash-agent');assert.match(String(out.project),UUID);assert.match(String(out.requestId),/^agent\/[0-9a-f-]+\/\d+\//);assert.equal(out.requestType,'agent');assert.equal(out.userAgent,'antigravity');
+ const req=obj(out.request);assert.equal(req.sessionId,SESSION);assert.deepEqual(rows(req.contents),[{role:'user',parts:[{text:'hello'}]}]);
+ const gc=obj(req.generationConfig);assert.equal(gc.temperature,0.6);assert.equal(gc.maxOutputTokens,65536);assert.deepEqual(obj(gc.thinkingConfig),{includeThoughts:true,thinkingBudget:10000});
+ assert.equal(obj(req.systemInstruction).role,'user');assert.deepEqual(rows(obj(req.systemInstruction).parts),[{text:'be helpful'}]);
+ const decls=rows(obj(rows(req.tools)[0]).functionDeclarations);assert.equal(decls[0].name,'read_file');assert.equal(String(obj(req.labels).last_step_index),'1');
+});
+test('Antigravity from Responses keeps instructions as system text and rejects unmatched tool results',()=>{
+ const r=transformRequest(wire({model:'gemini-3.8-flash',instructions:'be helpful',input:[{role:'user',content:'hi'}]},'openai-responses'),ctx('openai-responses','antigravity'));
+ assert.equal(r.body.model,'gemini-3.8-flash-high');const req=obj(obj(r.body).request);
+ assert.deepEqual(rows(obj(req.systemInstruction).parts).map(p=>p.text),['be helpful']);assert.deepEqual(rows(req.contents),[{'role':'user',parts:[{text:'hi'}]}]);
+ assert.throws(()=>transformRequest(wire({model:'gemini-3.8-flash',input:[{type:'function_call_output',call_id:'x',output:'y'}]},'openai-responses'),ctx('openai-responses','antigravity')),code('UNMATCHED_TOOL_RESULT'));
 });

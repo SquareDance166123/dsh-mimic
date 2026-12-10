@@ -7,8 +7,9 @@ import { claudeBetas, resolveProfile } from './profiles.js';
 import { constructClaudeBillingHeader } from './billing.js';
 import type { ClaudeProfile, ClientProfile, CodexProfile } from './profiles.js';
 import { applyClientEffort, normalizeAdaptiveThinking, toAnthropic, toResponses } from './protocols.js';
+import { toGemini } from './gemini.js';
 import { clearAnthropicCacheSlots, renameClaudeTools } from './tools.js';
-import { assertCanonicalExtraHeaders, isIdentityHeader, isPrivateHeader } from './overrides.js';
+import { extraEntries, isIdentityHeader, isPrivateHeader } from './overrides.js';
 
 export { ProtocolConversionError } from './json.js';
 
@@ -88,7 +89,7 @@ function headersFor(original: Headers, profile: ClientProfile, session: string, 
     headers.set('x-stainless-os', profile.os); headers.set('x-stainless-arch', profile.arch);
     headers.set('x-stainless-runtime', 'node'); headers.set('x-stainless-runtime-version', profile.runtimeVersion);
     headers.set('x-stainless-retry-count', '0');
-  } else {
+  } else if (profile.client === 'codex') {
     headers.delete('anthropic-version');
     headers.set('originator', profile.originator);
     headers.set('user-agent', profile.originator + '/' + profile.version + ' (' + profile.os + ' ' + profile.osVersion + '; ' + profile.arch + ') ' + profile.terminal);
@@ -100,10 +101,18 @@ function headersFor(original: Headers, profile: ClientProfile, session: string, 
     headers.set('x-client-request-id', request);
     headers.set('x-codex-beta-features', profile.betaFeatures);
     headers.set('x-codex-window-id', session + ':0');
+  } else {
+    // Antigravity (agy CLI) identity: googleapis consumer User-Agent fingerprint plus
+    // optional X-Goog-Api-Client / Client-Metadata, mirroring opencode-antigravity-auth.
+    headers.delete('anthropic-version');
+    headers.set('user-agent', 'antigravity/cli/' + profile.version + ' (aidev_client; os_type=' + profile.os + '; arch=' + profile.arch + '; cl=' + profile.cl + '; auth_method=' + profile.authMethod + ')');
+    if (profile.xClient) headers.set('x-goog-api-client', profile.xClient);
+    if (profile.aim) headers.set('client-metadata', profile.aim);
   }
-  // Exact, case-insensitive-name assertions prevent UA/SDK/runtime/beta/session drift.
-  // A helper or wrong-client header has no canonical value and fails explicitly.
-  assertCanonicalExtraHeaders(headers, profile.extraHeaders);
+  // Allow-listed identity names assert canonical values to prevent UA/SDK/runtime/beta/
+  // session drift; any other non-private HTTP token header is applied verbatim as a
+  // custom wire header. Private credential headers never reach the wire.
+  applyExtraHeaders(headers, profile.extraHeaders);
   return headers;
 }
 function claudeBody(body: JsonObject, profile: ClaudeProfile, ids: ReturnType<typeof claudeIds>, effort: string | undefined): Record<string, string> {
@@ -193,19 +202,44 @@ export function transformRequest(input: WireRequest, context: TransformContext):
   const profile = resolveProfile(context.rule);
   const prior = originals.get(input);
   const source: OriginalState = prior ?? {url:input.url,method:input.method,headers:new Headers(input.headers),body:cloneJson(object(input.body,'body')),protocol:context.identity.protocol};
-  const target: WireProtocol = profile.client === 'claude-code' ? 'anthropic-messages' : 'openai-responses';
-  const body = profile.client === 'claude-code' ? toAnthropic(source.body,source.protocol,profile.maxTokens) : toResponses(source.body,source.protocol);
-  let session: string, request: string, toolNames: Record<string,string> = {};
+  const target: WireProtocol = profile.client === 'claude-code' ? 'anthropic-messages' : profile.client === 'codex' ? 'openai-responses' : 'gemini-generate-content';
+  let session: string, request: string;
+  session = uuid(context.identity.sessionId,'session'); request = uuid(context.identity.requestId,'request');
+  let body: JsonObject;
+  let toolNames: Record<string,string> = {};
   if (profile.client === 'claude-code') {
+    body = toAnthropic(source.body,source.protocol,profile.maxTokens);
     const ids = claudeIds(body,context,profile); session = ids.session; request = ids.request;
     toolNames = claudeBody(body,profile,ids,context.identity.reasoningEffort);
-  } else {
-    session = uuid(context.identity.sessionId,'session'); request = uuid(context.identity.requestId,'request');
+  } else if (profile.client === 'codex') {
+    body = toResponses(source.body,source.protocol);
     codexBody(body,profile,context,session);
+  } else {
+    // Antigravity: keep the provider origin, rewrite the path to the v1internal
+    // streamGenerateContent surface the agy CLI uses (path carries ?alt=sse).
+    body = toGemini(source.body,source.protocol,profile,session,request);
   }
-  const url = canonicalUrl(source.url,source.protocol,target);
+  let url: string;
+  const srcUrl = new URL(source.url);
+  if (profile.client === 'antigravity') {
+    const q = profile.path.indexOf('?');
+    url = srcUrl.origin + (q >= 0 ? profile.path.slice(0, q) : profile.path) + (q >= 0 ? profile.path.slice(q) : '');
+  } else {
+    url = canonicalUrl(source.url,source.protocol,target);
+  }
   const headers = headersFor(source.headers,profile,session,request,typeof body.model === 'string' ? body.model : context.identity.modelId);
   const result: TransformResult = {url,method:source.method,headers,body,changed:true,originalProtocol:source.protocol,targetProtocol:target,toolNames,profile:profile.id};
   originals.set(result,source);
   return result;
+}
+function applyExtraHeaders(headers: Headers, value: unknown): void {
+  for (const [name, val] of extraEntries(value)) {
+    if (isIdentityHeader(name)) {
+      const expected = headers.get(name);
+      if (expected === null) throw new ProtocolConversionError('UNSUPPORTED_IDENTITY_HEADER', 'profile does not generate identity header: ' + name);
+      if (val !== expected) throw new ProtocolConversionError('INCONSISTENT_PROFILE_HEADER', 'extraHeader conflicts with the resolved structured profile: ' + name);
+    } else {
+      headers.set(name, val);
+    }
+  }
 }

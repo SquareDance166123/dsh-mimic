@@ -3,7 +3,19 @@ const count = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 
 const own = (v, key) => Object.hasOwn(v, key);
 export function readUsage(value, protocol) {
     const u = object(value), result = {};
-    if (protocol === 'anthropic-messages') {
+    if (protocol === 'gemini-generate-content') {
+        const input = count(u.promptTokenCount), cached = count(u.cachedContentTokenCount);
+        const output = count(u.candidatesTokenCount), thoughts = count(u.thoughtsTokenCount);
+        if (input !== undefined)
+            result.input = input;
+        if (cached !== undefined)
+            result.cached = cached;
+        if (output !== undefined || thoughts !== undefined)
+            result.output = (output ?? 0) + (thoughts ?? 0);
+        if (thoughts !== undefined)
+            result.reasoning = thoughts;
+    }
+    else if (protocol === 'anthropic-messages') {
         const input = count(u.input_tokens), cached = count(u.cache_read_input_tokens), written = count(u.cache_creation_input_tokens);
         if (input !== undefined) {
             result.anthropicInput = input;
@@ -431,9 +443,11 @@ class SseProbe {
         this.line(); if (this.event.data || this.event.exceeded)
         this.emit(this.event); }
 }
-const usagePaths = (protocol, sse) => !sse ? ['usage']
-    : protocol === 'openai-responses' ? ['response.usage']
-        : protocol === 'anthropic-messages' ? ['message.usage', 'usage'] : ['usage'];
+const usagePaths = (protocol, sse) => protocol === 'gemini-generate-content'
+    ? (sse ? ['response.usageMetadata', 'usageMetadata'] : ['usageMetadata'])
+    : !sse ? ['usage']
+        : protocol === 'openai-responses' ? ['response.usage']
+            : protocol === 'anthropic-messages' ? ['message.usage', 'usage'] : ['usage'];
 export class UsageCollector {
     protocol;
     decoder = new TextDecoder('utf-8', { fatal: true });
@@ -565,8 +579,11 @@ export class UsageCollector {
                 this.status(this.json, '', true);
             }
         }
-        else if (this.mode === 'sse')
+        else if (this.mode === 'sse') {
             this.sse.finish();
+            if (this.protocol === 'gemini-generate-content' && this.state !== 'failed' && this.state !== 'cancelled')
+                this.state = 'complete';
+        }
         else
             this.malformed = true;
         this.ended = { ...(this.sample() ? { sample: this.sample() } : {}), state: this.state, malformed: this.malformed, limitExceeded: this.limitExceeded };

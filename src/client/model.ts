@@ -12,6 +12,7 @@ export interface RuleDraft {
   restrictModels: boolean;
   modelIdsText: string;
   overridesText: string;
+  headersText: string;
   instructionsText: string;
   concurrencyText: string;
   concurrencyMode: 'queue' | 'reject';
@@ -45,14 +46,17 @@ export type FetchLike = (path: string, options: RequestInit) => Promise<Pick<Res
 
 export const EDITABLE_OVERRIDE_KEYS = [
   'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-  'metadataFormat', 'extraHeaders',
+  'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim',
 ] as const;
-const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator'] as const;
+const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
 const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'] as const;
 const PRIVATE_KEY = /authorization|cookie|apikey|token|password|secret|credential|accountid|deviceid|sessionid|requestid|userid/i;
 // Match the host identity-header contract; request/session IDs are editable but still redacted in listener entries.
-const CLIENT_IDENTITY_HEADER = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client)$/i;
+const CLIENT_IDENTITY_HEADER = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client|x-goog-[a-z-]+|client-metadata)$/i;
 const PRIVATE_IDENTITY_HEADER = /(?:^|[-_])(auth(?:orization|entication)?|api[-_]?key|token|credential|secret|password|cookie|account(?:[-_]?id)?|device(?:[-_]?id)?)(?:$|[-_])/i;
+// Custom wire headers: any RFC 7230 token that is neither transport-reserved nor credential-named.
+const CUSTOM_IDENTITY_HEADER = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const RESERVED_IDENTITY_HEADER = /^(host|accept|content-type|content-length|content-encoding|connection|transfer-encoding|upgrade|expect|te)$/i;
 const PRIVATE_CONTENT = /^(system|instructions|messages|input|output|prompt|content|text|arguments|tools|tool_?results?|tool_?calls?)$/i;
 const MASK = '[REDACTED]';
 
@@ -74,7 +78,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 function privateKey(key: string): boolean { return PRIVATE_KEY.test(key.replace(/[-_\s]/g, '')); }
 function editableIdentityHeader(key: string): boolean {
-  return CLIENT_IDENTITY_HEADER.test(key) && !PRIVATE_IDENTITY_HEADER.test(key);
+  if (PRIVATE_IDENTITY_HEADER.test(key)) return false;
+  return CLIENT_IDENTITY_HEADER.test(key) || (CUSTOM_IDENTITY_HEADER.test(key) && !RESERVED_IDENTITY_HEADER.test(key));
 }
 
 /** Display projection only: credentials and persistent account/device identity never enter the editor. */
@@ -84,6 +89,7 @@ export function visibleOverrides(overrides: ProfileOverrides | undefined): Profi
   for (const key of TEXT_OVERRIDES) if (typeof overrides[key] === 'string') result[key] = overrides[key];
   if (Array.isArray(overrides.beta)) result.beta = overrides.beta.filter(value => typeof value === 'string');
   if (overrides.metadataFormat === 'legacy' || overrides.metadataFormat === 'json') result.metadataFormat = overrides.metadataFormat;
+  if (overrides.thinking === 'off' || overrides.thinking === 'minimal' || overrides.thinking === 'low' || overrides.thinking === 'medium' || overrides.thinking === 'high' || overrides.thinking === 'xhigh') result.thinking = overrides.thinking;
   if (typeof overrides.instructions === 'string') result.instructions = overrides.instructions;
   if (overrides.extraHeaders && isObject(overrides.extraHeaders)) {
     result.extraHeaders = Object.fromEntries(Object.entries(overrides.extraHeaders)
@@ -144,12 +150,16 @@ export function ruleToDraft(rule: ProviderRule | undefined, profiles: ProfileInf
   const overrides = visibleOverrides(rule?.overrides);
   const instructionsText = overrides.instructions ?? '';
   delete overrides.instructions;
+  // Custom headers own a dedicated editor; keep them out of the advanced JSON so both cannot drift.
+  const headersText = headerLines(overrides.extraHeaders);
+  delete overrides.extraHeaders;
   return {
     client,
     profile: client === 'none' ? '' : rule?.profile ?? defaultProfileId(profiles, client),
     restrictModels: Boolean(rule?.modelIds?.length),
     modelIdsText: rule?.modelIds?.join('\n') ?? '',
     overridesText: JSON.stringify(overrides, null, 2),
+    headersText,
     instructionsText,
     concurrencyText: rule?.concurrency ? String(rule.concurrency) : '',
     concurrencyMode: rule?.concurrencyMode === 'reject' ? 'reject' : 'queue',
@@ -158,6 +168,41 @@ export function ruleToDraft(rule: ProviderRule | undefined, profiles: ProfileInf
 export function setDraftClient(draft: RuleDraft, client: ClientKind, profiles: ProfileInfo[]): RuleDraft {
   if (draft.client === client) return draft;
   return { ...draft, client, profile: client === 'none' ? '' : defaultProfileId(profiles, client) };
+}
+/** Renders stored custom headers as one `Name: Value` per line, sorted for a stable draft. */
+export function headerLines(headers: Record<string, string> | undefined): string {
+  if (!headers) return '';
+  return Object.keys(headers).sort((a, b) => a.localeCompare(b)).map(key => key + ': ' + headers[key]).join('\n');
+}
+/** Parses the panel's header editor; blank lines and `#` comments are skipped. */
+export function parseHeaderLines(text: string): Record<string, string> | undefined {
+  const entries: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const at = line.indexOf(':');
+    if (at <= 0) throw new DraftValidationError('自定义请求头每行应为 Name: Value 形式。');
+    const name = line.slice(0, at).trim();
+    const value = line.slice(at + 1).trim();
+    if (!editableIdentityHeader(name)) throw new DraftValidationError('请求头 ' + name + ' 不是可自定义的公开头名（连接、鉴权与凭证字段不可覆盖）。');
+    if (!value) throw new DraftValidationError('请求头 ' + name + ' 缺少取值。');
+    if (value.length > 4096) throw new DraftValidationError('请求头 ' + name + ' 的取值超过 4096 字符。');
+    const folded = name.toLowerCase();
+    if (seen.has(folded)) throw new DraftValidationError('请求头 ' + name + ' 重复填写。');
+    seen.add(folded);
+    entries.push([name, value]);
+  }
+  if (entries.length > 64) throw new DraftValidationError('自定义请求头最多 64 项。');
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+function headerKey(text: string): unknown {
+  try {
+    const parsed = parseHeaderLines(text);
+    return parsed ? Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b)) : [];
+  } catch {
+    return ['invalid-headers', text];
+  }
 }
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
@@ -171,7 +216,8 @@ function draftKey(draft: RuleDraft): string {
   try { overrides = stableValue(JSON.parse(draft.overridesText || '{}')); }
   catch { overrides = ['invalid-json', draft.overridesText]; }
   return JSON.stringify([draft.client, draft.profile.trim(), draft.restrictModels,
-    draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, draft.instructionsText, concurrency, draft.concurrencyMode]);
+    draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, headerKey(draft.headersText),
+    draft.instructionsText, concurrency, draft.concurrencyMode]);
 }
 export function isDraftDirty(draft: ProviderDraft): boolean { return draftKey(draft.form) !== draftKey(draft.baseline); }
 
@@ -206,12 +252,16 @@ export function parseOverrides(text: string, instructions: string): ProfileOverr
     if (input.metadataFormat !== 'legacy' && input.metadataFormat !== 'json') throw new DraftValidationError('metadataFormat 应为 legacy 或 json。');
     result.metadataFormat = input.metadataFormat;
   }
+  if (input.thinking !== undefined) {
+    if (typeof input.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(input.thinking)) throw new DraftValidationError('thinking 应为 off/minimal/low/medium/high/xhigh。');
+    result.thinking = input.thinking as 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  }
   if (input.extraHeaders !== undefined) {
     if (!isObject(input.extraHeaders) || Object.keys(input.extraHeaders).length > 64) throw new DraftValidationError('extraHeaders 应为最多 64 项的字符串键值对象。');
     const entries = Object.entries(input.extraHeaders);
     for (const [key, value] of entries) {
       if (!editableIdentityHeader(key) || typeof value !== 'string' || value.length > 4096 || /[\r\n]/.test(value)) {
-        throw new DraftValidationError('额外请求头仅支持列出的客户端身份字段；值应为最多 4096 字符的单行字符串。');
+        throw new DraftValidationError('额外请求头名称应为合法单行头名且不能是凭证字段；值应为最多 4096 字符的单行字符串。');
       }
     }
     result.extraHeaders = Object.fromEntries(entries) as Record<string, string>;
@@ -247,7 +297,12 @@ export function draftToRule(draft: RuleDraft, profiles: ProfileInfo[]): Provider
     rule.modelIds = models;
   }
   const overrides = parseOverrides(draft.overridesText, draft.instructionsText);
-  if (overrides) rule.overrides = overrides;
+  const headers = parseHeaderLines(draft.headersText);
+  if (headers) {
+    if (overrides?.extraHeaders) throw new DraftValidationError('自定义请求头请填写在「自定义请求头」文本框中，不要同时写进高级覆盖 JSON。');
+    if (overrides) { overrides.extraHeaders = headers; rule.overrides = overrides; }
+    else rule.overrides = { extraHeaders: headers };
+  } else if (overrides) rule.overrides = overrides;
   return rule;
 }
 export function draftProblem(draft: RuleDraft | undefined, profiles: ProfileInfo[]): string {
@@ -463,12 +518,12 @@ export function redactListenerEntry(entry: ListenerEntry): ListenerEntry {
     ...(entry.requestedEffort !== undefined ? { requestedEffort: entry.requestedEffort } : {}),
     ...(entry.error ? { error: redactText(entry.error) } : {}) };
 }
-const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions'];
+const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions', 'gemini-generate-content'];
 function stringList(value: unknown): value is string[] { return Array.isArray(value) && value.every(item => typeof item === 'string'); }
 function validListenerEntry(value: unknown): value is ListenerEntry {
   if (!isObject(value)) return false;
   return ['id', 'time', 'providerId', 'modelId', 'profile', 'url'].every(key => typeof value[key] === 'string')
-    && (value.client === 'claude-code' || value.client === 'codex')
+    && (value.client === 'claude-code' || value.client === 'codex' || value.client === 'antigravity')
     && PROTOCOLS.includes(String(value.protocol)) && PROTOCOLS.includes(String(value.targetProtocol))
     && isObject(value.headers) && Object.values(value.headers).every(header => typeof header === 'string')
     && isObject(value.body) && (value.status === undefined || typeof value.status === 'number')
@@ -501,7 +556,7 @@ function validPanelState(value: unknown): value is PanelState {
     || typeof value.runtime.detail !== 'string' || !Number.isSafeInteger(value.runtime.registrations)
     || !validConcurrencyStats(value.runtime.concurrency) || !validCacheStats(value.runtime.cache)
     || !validCacheReport(value.runtime.cacheReport) || !validCacheDiagnostics(value.runtime.cacheDiagnostics)) return false;
-  return Object.values(config.providers).every(rule => isObject(rule) && ['none', 'claude-code', 'codex'].includes(String(rule.client))
+  return Object.values(config.providers).every(rule => isObject(rule) && ['none', 'claude-code', 'codex', 'antigravity'].includes(String(rule.client))
     && (rule.profile === undefined || typeof rule.profile === 'string')
     && (rule.modelIds === undefined || stringList(rule.modelIds))
     && (rule.concurrency === undefined || (Number.isSafeInteger(rule.concurrency) && Number(rule.concurrency) >= 0 && Number(rule.concurrency) <= 64))
@@ -513,7 +568,7 @@ function validPanelState(value: unknown): value is PanelState {
       && (provider.protocol === undefined || PROTOCOLS.includes(String(provider.protocol))))
     && Array.isArray(value.profiles) && value.profiles.every(profile => isObject(profile)
       && ['id', 'label', 'version', 'evidence'].every(key => typeof profile[key] === 'string')
-      && (profile.client === 'claude-code' || profile.client === 'codex'))
+      && (profile.client === 'claude-code' || profile.client === 'codex' || profile.client === 'antigravity'))
     && Array.isArray(value.entries) && value.entries.every(validListenerEntry);
 }
 export function createPanelApi(fetcher?: FetchLike): PanelApi {

@@ -28,6 +28,7 @@ const shared = globalThis as typeof globalThis & { [key: symbol]: unknown };
 const maxBodyBytes = 16 * 1024 * 1024;
 export function detectProtocol(url: string): WireProtocol | undefined {
   const path = new URL(url).pathname.replace(/\/+$/, '');
+  if (/\/v1internal:streamGenerateContent$/.test(path)) return 'gemini-generate-content';
   if (/\/chat\/completions$/.test(path)) return 'openai-chat-completions';
   if (/\/responses$/.test(path)) return 'openai-responses';
   if (/\/messages$/.test(path)) return 'anthropic-messages';

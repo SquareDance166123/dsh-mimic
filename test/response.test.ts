@@ -351,3 +351,33 @@ test('independent response rounds isolate tool mappings, argument fragments and 
   }
 });
 
+test('Gemini JSON bridges to Anthropic with thinking signatures and merged usage', async () => {
+  const gem = { id: 'gem-1', model: 'gemini-3.8-flash-high', created_at: 123, candidates: [{ content: { parts: [{ text: 'hi there' }, { text: 'hidden', thought: true, thoughtSignature: 'c2ln' }, { functionCall: { name: 'read_file', args: { path: '/' } } }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 750, candidatesTokenCount: 200, thoughtsTokenCount: 50, totalTokenCount: 1250 } };
+  const out = JSON.parse(await bridgeResponse(jsonResponse(gem), result('gemini-generate-content', 'anthropic-messages')).text());
+  assert.equal(out.type, 'message'); assert.equal(out.role, 'assistant'); assert.equal(out.stop_reason, 'tool_use');
+  assert.deepEqual(out.content, [{ type: 'text', text: 'hi there' }, { type: 'thinking', thinking: 'hidden', signature: 'c2ln' }, { type: 'tool_use', id: 'read_file', name: 'read_file', input: { path: '/' } }]);
+  assert.equal(out.usage.input_tokens, 250); assert.equal(out.usage.output_tokens, 250); assert.equal(out.usage.cache_read_input_tokens, 750); assert.equal(out.usage.cache_creation_input_tokens, 0);
+});
+test('Gemini JSON bridges to Chat with content, reasoning and tool calls', async () => {
+  const gem = { id: 'gem-2', model: 'gemini-3.8-flash-high', created_at: 123, candidates: [{ content: { parts: [{ text: 'hi there' }, { text: 'hidden', thought: true, thoughtSignature: 'c2ln' }, { functionCall: { name: 'read_file', args: { path: '/' } } }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 750, candidatesTokenCount: 200, thoughtsTokenCount: 50 } };
+  const out = JSON.parse(await bridgeResponse(jsonResponse(gem), result('gemini-generate-content', 'openai-chat-completions')).text());
+  const choice = o(a(out.choices)[0]);
+  assert.equal(choice.finish_reason, 'tool_calls');
+  const msg = o(choice.message);
+  assert.equal(msg.content, 'hi there'); assert.equal(msg.reasoning_content, 'hidden');
+  assert.deepEqual(o(a(msg.tool_calls)[0]).function, { name: 'read_file', arguments: JSON.stringify({ path: '/' }) });
+  assert.equal(o(out.usage).prompt_tokens, 1000); assert.equal(o(out.usage).completion_tokens, 250); assert.equal(o(o(out.usage).prompt_tokens_details).cached_tokens, 750);
+});
+test('Gemini SSE bridges to Anthropic with tool calls and usage at EOF', async () => {
+  const payload = { response: { candidates: [{ content: { parts: [{ text: 'hi' }, { text: 'think', thought: true, thoughtSignature: 'c2ln' }, { functionCall: { name: 'log', args: { level: 'info' } } }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4 } } };
+  const events = parsed(await bridgeResponse(memory([new TextEncoder().encode('data: ' + JSON.stringify(payload) + '\n\n')]).response, result('gemini-generate-content', 'anthropic-messages')).text());
+  assert.equal(events[0].type, 'message_start');
+  assert.equal(anthText(events), 'hi');
+  assert.equal(anthTools(events).length, 1);
+  const tool = anthTools(events)[0];
+  assert.equal(tool.name, 'log'); assert.deepEqual(JSON.parse(tool.arguments), { level: 'info' });
+  const md = events.find(event => event.type === 'message_delta')!;
+  assert.equal(o(o(md).delta).stop_reason, 'tool_use');
+  assert.equal(o(md.usage).input_tokens, 10); assert.equal(o(md.usage).output_tokens, 4);
+});
+

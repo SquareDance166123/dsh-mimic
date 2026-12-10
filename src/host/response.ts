@@ -151,15 +151,45 @@ function readJsonBlocks(v: Obj, protocol: WireProtocol): Block[] {
   }
   return blocks;
 }
+function geminiStop(finishReason: string, hasTools: boolean): string {
+  if (finishReason === 'MAX_TOKENS') return 'max_tokens';
+  if (finishReason === 'SAFETY' || finishReason === 'RECITATION' || finishReason === 'PROHIBITED_CONTENT' || finishReason === 'SPII' || finishReason === 'LANGUAGE' || finishReason === 'BLOCKLIST') return 'refusal';
+  return hasTools ? 'tool_use' : 'end_turn';
+}
+function geminiBlocks(candidate: Obj): Block[] {
+  const blocks: Block[] = [];
+  for (const raw of list(obj(candidate.content).parts)) {
+    const part = obj(raw), i = blocks.length;
+    if (typeof part.text === 'string') {
+      const thinking = part.thought === true, key = 'g:' + i + (thinking ? ':thinking' : '');
+      blocks.push({ key, kind: thinking ? 'thinking' : 'text', text: part.text, ...(thinking && typeof part.thoughtSignature === 'string' ? { signature: part.thoughtSignature } : {}) });
+    }
+    if (part.functionCall !== undefined && part.functionCall !== null) {
+      const call = obj(part.functionCall);
+      blocks.push({ key: 'g:' + i + ':tool', kind: 'tool', id: str(call.id) || str(call.name), name: str(call.name), args: JSON.stringify(call.args ?? {}) });
+    }
+  }
+  return blocks;
+}
 function bridgeJson(v: Obj, result: TransformResult): Obj {
   const source = result.targetProtocol, target = result.originalProtocol;
   if (isError(v)) return v;
   if (source === target) return renameTools(v, target, result.toolNames);
-  const recognized = source === 'anthropic-messages' ? Array.isArray(v.content) && (v.type === 'message' || v.role === 'assistant') : source === 'openai-responses' ? Array.isArray(v.output) : Array.isArray(v.choices);
+  const gemini = source === 'gemini-generate-content';
+  const recognized = gemini ? Array.isArray(v.candidates) : source === 'anthropic-messages' ? Array.isArray(v.content) && (v.type === 'message' || v.role === 'assistant') : source === 'openai-responses' ? Array.isArray(v.output) : Array.isArray(v.choices);
   if (!recognized) return v;
-  const blocks = readJsonBlocks(v, source), usage = mergeUsage(emptyUsage(), readUsage(v.usage, source));
+  let blocks: Block[], usage: Usage, stop: string;
+  if (gemini) {
+    const candidate = obj(list(v.candidates)[0]);
+    blocks = geminiBlocks(candidate);
+    usage = mergeUsage(emptyUsage(), readUsage(v.usageMetadata, source));
+    stop = geminiStop(str(candidate.finishReason), blocks.some(b => b.kind === 'tool'));
+  } else {
+    blocks = readJsonBlocks(v, source);
+    usage = mergeUsage(emptyUsage(), readUsage(v.usage, source));
+    stop = stopReason(source === 'openai-chat-completions' ? obj(list(v.choices)[0]).finish_reason : v.stop_reason, source, blocks.some(b => b.kind === 'tool'), v);
+  }
   const meta: Meta = { id: str(v.id), model: str(v.model), created: num(v.created_at) ?? num(v.created) ?? 0 };
-  const stop = stopReason(source === 'openai-chat-completions' ? obj(list(v.choices)[0]).finish_reason : v.stop_reason, source, blocks.some(b => b.kind === 'tool'), v);
   if (target === 'anthropic-messages') return { id: meta.id, type: 'message', role: 'assistant', model: meta.model, content: blocks.map(b => anthropicBlock(b, result.toolNames)), stop_reason: stop, stop_sequence: v.stop_sequence ?? null, usage: writeUsage(usage, target) };
   if (target === 'openai-responses') return responseEnvelope(meta, blocks, usage, stop, result.toolNames);
   const tools = blocks.filter(b => b.kind === 'tool'), reasoning = blocks.filter(b => b.kind === 'thinking').map(b => b.text ?? '').join('');
@@ -331,6 +361,27 @@ class SourceEvents {
         events.push({ type: 'usage', usage: readUsage(response.usage, this.protocol) });
         this.stop = stopReason(undefined, this.protocol, Array.from(this.blocks.values()).some(v => v.block.kind === 'tool'), response); events.push(...this.finish());
       }
+    } else if (this.protocol === 'gemini-generate-content') {
+      const response = obj(data.response), payload = Object.keys(response).length ? response : data;
+      if (isError(payload)) { this.done = true; events.push({ type: 'error', error: Object.keys(obj(payload.error)).length ? obj(payload.error) : payload }); return events; }
+      this.start(payload, events);
+      const usageMetadata = Object.keys(obj(payload.usageMetadata)).length ? obj(payload.usageMetadata) : obj(data.usageMetadata);
+      if (Object.keys(usageMetadata).length) events.push({ type: 'usage', usage: readUsage(usageMetadata, this.protocol) });
+      for (const raw of list(obj(obj(list(payload.candidates)[0]).content).parts)) {
+        const part = obj(raw), i = this.blocks.size;
+        if (typeof part.text === 'string') {
+          const thinking = part.thought === true, key = 'g:' + i + (thinking ? ':thinking' : '');
+          this.add({ key, kind: thinking ? 'thinking' : 'text' }, events);
+          this.delta(key, { ...(thinking && typeof part.thoughtSignature === 'string' ? { signature: part.thoughtSignature } : {}), text: part.text }, events);
+        }
+        if (part.functionCall !== undefined && part.functionCall !== null) {
+          const call = obj(part.functionCall), key = 'g:' + i + ':tool';
+          this.add({ key, kind: 'tool', id: str(call.id) || str(call.name), name: str(call.name) }, events);
+          this.full(key, { args: JSON.stringify(call.args ?? {}) }, events);
+        }
+      }
+      const candidate = obj(list(payload.candidates)[0]), finishReason = str(candidate.finishReason);
+      if (finishReason) this.stop = geminiStop(finishReason, Array.from(this.blocks.values()).some(v => v.block.kind === 'tool'));
     } else {
       this.start(data, events);
       if (data.usage !== undefined) events.push({ type: 'usage', usage: readUsage(data.usage, this.protocol) });

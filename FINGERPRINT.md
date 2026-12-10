@@ -14,8 +14,9 @@
 | Claude Code | `claude-code/2.1.63-source` | 2.1.63 | 交互式 CLI / 一方 API-key / agentic | `anthropic-messages` | public-source | false |
 | Claude Code | `claude-code/2.1.63` | 2.1.63 | 兼容规格（UUID + system 1h） | `anthropic-messages` | reference-specification | false |
 | Codex CLI | `codex-cli/0.107.0` | 0.107.0 | 公开 GPT-5.2 Codex 模板 + 0.169 抓包校准 | `openai-responses` | public-source + capture | true |
+| Antigravity CLI | `antigravity/cli/1.5.17` | 1.5.17 | Gemini generateContent（agy，v1internal streamGenerateContent） | `gemini-generate-content` | reference-specification | false |
 
-**唯一运行时版本源**：`src/core/profiles.ts:49-116`（`PROFILES` 常量表）。`profiles/*.json` 是证据记录，不是第二配置源。
+**唯一运行时版本源**：`src/core/profiles.ts:49-141`（`PROFILES` 常量表）。`profiles/*.json` 是证据记录，不是第二配置源。
 
 ---
 
@@ -37,28 +38,28 @@
 
 | # | 常量 | 位置 | 作用 | 漂移后果 |
 | --- | --- | --- | --- | --- |
-| 1 | `version: '2.1.63'` | `src/core/profiles.ts:51` | UA + 计费块版本 | UA 与体不一致，立即被识破 |
-| 2 | `sdkVersion: '0.74.0'` | `src/core/profiles.ts:53` | `x-stainless-package-version`（`transform.ts:87`） | 头内 SDK 与 UA 版本不匹配 |
-| 3 | `runtimeVersion` | `src/core/profiles.ts:53` | `x-stainless-runtime-version`（`transform.ts:89`） | 运行时版本与 UA runtime 声明冲突 |
-| 4 | `beta: [...]` | `src/core/profiles.ts:54` | `anthropic-beta` 头 | beta 列表过期 → 降级/拒绝 |
-| 5 | `betaMarkers` | `src/core/profiles.ts:55` | 按模型分支选择 beta | 模型标记与实际 beta 不一致 |
-| 6 | `identity` | `src/core/profiles.ts:56` | `system[1]` 身份语 | 身份文本与目标版本不符 |
-| 7 | `entrypoint: 'cli'` | `src/core/profiles.ts:59` | UA 的 `(external, cli)` 段 | 写成 `sdk-cli` 即暴露 |
-| 8 | `billing{salt,sampleIndices,suffixLength,initialCch}` | `src/core/profiles.ts:60` | 计费块 `cc_version` 后缀与 `cch` | 后缀算法与版本不符 |
-| 9 | `cache{type,maxBreakpoints,placement}` | `src/core/profiles.ts:61` | `cache_control` 断点 | 断点数量/位置与真实请求不同 |
-| 10 | `headers{app,sessionRequestIds,acceptJson,dangerouslyAllowBrowser}` | `src/core/profiles.ts:62` | `x-app` / session 头 / Accept / browser-access | 头集合形态偏离 |
+| 1 | `version: '2.1.63'` | `src/core/profiles.ts:59` | UA + 计费块版本 | UA 与体不一致，立即被识破 |
+| 2 | `sdkVersion: '0.74.0'` | `src/core/profiles.ts:61` | `x-stainless-package-version`（`transform.ts:88`） | 头内 SDK 与 UA 版本不匹配 |
+| 3 | `runtimeVersion` | `src/core/profiles.ts:61` | `x-stainless-runtime-version`（`transform.ts:90`） | 运行时版本与 UA runtime 声明冲突 |
+| 4 | `beta: [...]` | `src/core/profiles.ts:62` | `anthropic-beta` 头 | beta 列表过期 → 降级/拒绝 |
+| 5 | `betaMarkers` | `src/core/profiles.ts:63` | 按模型分支选择 beta | 模型标记与实际 beta 不一致 |
+| 6 | `identity` | `src/core/profiles.ts:64` | `system[1]` 身份语 | 身份文本与目标版本不符 |
+| 7 | `entrypoint: 'cli'` | `src/core/profiles.ts:67` | UA 的 `(external, cli)` 段 | 写成 `sdk-cli` 即暴露 |
+| 8 | `billing{salt,sampleIndices,suffixLength,initialCch}` | `src/core/profiles.ts:68` | 计费块 `cc_version` 后缀与 `cch` | 后缀算法与版本不符 |
+| 9 | `cache{type,maxBreakpoints,placement}` | `src/core/profiles.ts:69` | `cache_control` 断点 | 断点数量/位置与真实请求不同 |
+| 10 | `headers{app,sessionRequestIds,acceptJson,dangerouslyAllowBrowser}` | `src/core/profiles.ts:70` | `x-app` / session 头 / Accept / browser-access | 头集合形态偏离 |
 | 11 | 日期载体正则 `CARRIER` | `src/core/dates.ts` | system 日期归一化（擦除隐写信标） | 日期隐写残留 → 被识别为代理 |
 
-### 2.3 头层生成规则（`src/core/transform.ts:72-90`）
+### 2.3 头层生成规则（`src/core/transform.ts:75-91`）
 
-- `:72` 先删除 `anthropic-dangerous-direct-browser-access`，`:85` 再按 profile 重设 → 保证不会残留多余值。
-- `:75` `user-agent`：`claude-cli/<version> (external, <entrypoint>)`
-- `:85` `anthropic-dangerous-direct-browser-access: true`（当 `headers.dangerouslyAllowBrowser`）
-- `:86` `x-stainless-timeout`（仅当 `headers.timeoutSeconds` 有值；source 分支不设）
-- `:87` `x-stainless-lang: js` + `x-stainless-package-version: <sdkVersion>`
-- `:88` `x-stainless-os` / `x-stainless-arch`
-- `:89` `x-stainless-runtime: node` / `x-stainless-runtime-version: <runtimeVersion>`
-- `:90` `x-stainless-retry-count: 0`
+- `:76` `user-agent`：`claude-cli/<version> (external, <entrypoint>)`
+- `:73` 先删除 `anthropic-dangerous-direct-browser-access`，`:86` 再按 profile 重设 → 保证不会残留多余值。
+- `:86` `anthropic-dangerous-direct-browser-access: true`（当 `headers.dangerouslyAllowBrowser`）
+- `:87` `x-stainless-timeout`（仅当 `headers.timeoutSeconds` 有值；source 分支不设）
+- `:88` `x-stainless-lang: js` + `x-stainless-package-version: <sdkVersion>`
+- `:89` `x-stainless-os` / `x-stainless-arch`
+- `:90` `x-stainless-runtime: node` / `x-stainless-runtime-version: <runtimeVersion>`
+- `:91` `x-stainless-retry-count: 0`
 - `X-Stainless-Helper-Method` 不发送（真实客户端不发送）。
 
 ### 2.4 体层结构（`claudeBody()`）
@@ -69,7 +70,7 @@
 3. `cache_control` — source 分支 `{type:'ephemeral'}` 无显式 ttl，最多 2 个断点，billing 块不参与；兼容分支 `{type:'ephemeral',ttl:'1h'}` 最多 4 个断点。
 4. `metadata.user_id` — `user_DEVICE_account_ACCOUNT_session_SESSION`，account 段不得缺失。
 
-### 2.5 兼容 profile 的独立常量（`src/core/profiles.ts:80-99`）
+### 2.5 兼容 profile 的独立常量（`src/core/profiles.ts:88-107`）
 
 | 常量 | 值 | 位置 |
 | --- | --- | --- |
@@ -85,9 +86,53 @@
 
 ---
 
-## 3. Codex CLI 0.107.0
+## 3. Antigravity CLI 1.5.17（Gemini generateContent）
 
-### 3.1 版本与身份常量
+### 3.1 单一版本字符串
+
+`src/core/profiles.ts:125` — `version: '1.5.17'`，`cl: '982146307'`（同上 `:127`）
+
+这一个 `version` 字符串同时驱动 UA 与监听面板展示，改动即两处同步：
+
+| 输出去向 | 生成位置 |
+| --- | --- |
+| `User-Agent: antigravity/cli/1.5.17 (aidev_client; os_type=<os>; arch=<arch>; cl=982146307; auth_method=consumer)` | `src/core/transform.ts:108` |
+| `x-goog-api-client`（profile `xClient`，默认空则不设）；`client-metadata`（profile `aim`，默认空则不设） | `src/core/transform.ts:109-110` |
+| 监听面板展示 | `src/host/listener.ts` |
+
+### 3.2 必须同版本修改的常量清单
+
+| # | 常量 | 位置 | 作用 | 漂移后果 |
+| --- | --- | --- | --- | --- |
+| 1 | `version: '1.5.17'` | `src/core/profiles.ts:125` | UA 版本段 + 面板展示 | UA 与目标版本不符，被网关识别 |
+| 2 | `cl: '982146307'` + `os`/`arch` | `src/core/profiles.ts:127` | UA 的 `cl=` 段与 `os_type`/`arch` | 与真实 CLI 安装环境不匹配 |
+| 3 | `authMethod: 'consumer'` | `src/core/profiles.ts:127` | UA `auth_method=consumer` | 认证方式与目标客户端不符 |
+| 4 | `endpoint` + `path` | `src/core/profiles.ts:128-129` | URL `{origin}{path}`（`transform.ts:223`） | 端点/路径与真实客户端不同 → 路由失败 |
+| 5 | `thinking` | `src/core/profiles.ts:130` | 模型路由档位（`gemini.ts:9`）与 `thinkingConfig`（`gemini.ts:36`） | 思考预算/模型档位偏离 |
+| 6 | `projectId`/`xClient`/`aim`（默认空串） | `src/core/profiles.ts:130` | `project` 字段与 `x-goog-api-client`/`client-metadata` 头 | 填入非空值即暴露自定义痕迹 |
+| 7 | 路由表 `requestModelId` / `maxOutputTokensFor` / `thinkingConfigFor` | `src/core/gemini.ts:9-51` | 运行模型别名与 token/思考预算 | 模型名与真实 agy 路由不一致 |
+| 8 | 请求外壳字段 `requestType/userAgent/requestId` | `src/core/gemini.ts:282-284` | `gemini.ts:250` `toGemini()` 构造的外壳 | 非 `agent`/`antigravity` 即暴露 |
+
+### 3.3 头层生成规则（`src/core/transform.ts:104-111`）
+
+- `:107` 先删除 `anthropic-version`，`:108-110` 再按 profile 重设 → 伪装 Gemini 时不残留 Anthropic 头。
+- `:108` `user-agent`：`antigravity/cli/<version> (aidev_client; os_type=<os>; arch=<arch>; cl=<cl>; auth_method=<authMethod>)`
+- `:109` `x-goog-api-client`（仅当 profile `xClient` 非空）
+- `:110` `client-metadata`（仅当 profile `aim` 非空）
+- 自定义 `extraHeaders` 走 `:112-116` `applyExtraHeaders`：身份清单名断言规范值、其他非私有 HTTP 头透传为自定义线头、私有凭证头永不上线。
+
+### 3.4 体层结构（`src/core/gemini.ts` `toGemini()`，`:250-287`）
+
+1. 请求外壳：`{project, model, requestType:'agent', userAgent:'antigravity', requestId:'agent/<uuid>/<ts>/<session>/<step>', request:{contents,generationConfig,…}}`（`:279-286`）
+2. `request.generationConfig`：`temperature`（透传）、`maxOutputTokens`（`maxOutputTokensFor`，`:23-34`）、`thinkingConfig`（`thinkingConfigFor`，`:36-51`）
+3. `request.labels`：`{last_step_index, request_id, trajectory_id, used_claude, used_non_gemini_model}`（`:274`）
+4. `systemInstruction` 仅在有 system 文本时设：`{role:'user', parts:[{text}]}`（`:276`）
+
+---
+
+## 4. Codex CLI 0.107.0
+
+### 4.1 版本与身份常量
 
 | # | 常量 | 位置 | 作用 |
 | --- | --- | --- | --- |
@@ -101,20 +146,20 @@
 
 **UA 形态**：`originator/<version> (OS osVersion; arch) terminal` — OS/arch/terminal 是 fixture 值（`Windows` / `10.0.26100` / `x86_64` / `unknown`），不是抓包观测值。
 
-### 3.2 体层结构（`codexBody()`）
+### 4.2 体层结构（`codexBody()`）
 
 - `request.body.instructions` = 完整 20K 级公开模板，**每次请求**都发送（`sendEveryRequest: true`），不依赖会话缓存。
 - 原始 `instructions` 与内部 `base_instructions` 降级为 developer input，`base_instructions` **永不**作为 Responses 不支持的字段发出。
 - `request.body.input[]` 保留用户/开发者消息；`request.body.metadata` 保留原有键，仅在缺失时补 `session_id` / `source` / `cwd`。
 - 现有 `metadata` 键全部保留。
 
-### 3.3 证据锚点
+### 4.3 证据锚点
 
 - 版本 tag `rust-v0.107.0` → commit `19f8797c0f62abecb347e817aac36d18c5fc554e`
 - 模板：`codex-rs/core/gpt-5.2-codex_prompt.md`，`1b3dd697043a7f613c691a3721a450251626685b3e97ac3ad3d35ea62758a31e`，7589 UTF-8 字节 / 7563 JS 字符
 - 头格式来源：`codex-rs/core/src/default_client.rs`
 
-### 3.4 真实 Codex 0.169 抓包与 relay 判别头（2026-11-26 实证）
+### 4.4 真实 Codex 0.169 抓包与 relay 判别头（2026-11-26 实证）
 
 用本机 `@openai/codex@0.169.0` 对本地抓包端点复现真实请求（body 71667 字节，`/responses`），再把真实头/体复放到某上游 relay 做头消融，结论：
 
@@ -126,7 +171,7 @@
 
 ---
 
-## 4. 跨客户端共享契约（改一端需复检另一端）
+## 5. 跨客户端共享契约（改一端需复检另一端）
 
 | 契约 | 位置 |
 | --- | --- |
@@ -139,19 +184,19 @@
 
 ---
 
-## 5. 升级流程（照做即可）
+## 6. 升级流程（照做即可）
 
 1. **取证据**：新版本 npm tarball / GitHub tag 的 `cli.js` 或 `default_client.rs`；记录 SHA256 与字节数。
 2. **改档案**：只改 `src/core/profiles.ts` 对应 profile 的常量块；Codex 同时更新 `src/core/codex-prompt.ts` 与 `profiles/codex-*.prompt.md`。
 3. **同步证据 JSON**：`profiles/claude-code-*.json` / `profiles/codex-cli-*.json` 中的 `evidence` 与 `reference` 字段。
 4. **校准计费后缀**：若 salt / sampleIndices / suffixLength 变化，改 `profiles.ts:60` 并补 golden vector 到 `test/core.test.ts`。
-5. **跑测试**：`pnpm run typecheck && pnpm test`；`core.test.ts:34` / `:182` 会拦住头体版本漂移。
+5. **跑测试**：`pnpm run typecheck && pnpm test`；`core.test.ts:34` / `:213` 会拦住头体版本漂移（Antigravity 用例在 `:327` / `:337`）。
 6. **抓包对比**：按 `VERIFICATION.md` 的手工流程，把插件输出与真实客户端输出 diff。
 7. **更新本文件**：改第 1 节的版本表与对应常量行号。
 
 ---
 
-## 6. 已知未验证（不得宣称）
+## 7. 已知未验证（不得宣称）
 
 - Claude 侧最终 `cch` 传输层重写/哈希引擎与种子（本实现只发构造期占位 `cch=00000`）
 - 原生二进制 TLS/HTTP 指纹
@@ -159,6 +204,7 @@
 - 上游公益站/网关是否接受
 - Codex 完整客户端抓包，以及当前 model-router 是否选中这个 model-specific 模板
 - 兼容 profile 的 runtime/beta/header/cache 组合在真实抓包中的一致性
+- Antigravity 端点 / `v1internal:streamGenerateContent` 的完整真实抓包（`fixture` 端点 `daily-cloudcode-pa.googleapis.com`，UA 家族证据来自 `agy.exe` 字符串）
 
 `captureVerified` 全为 `false`：这些目标按**公开源码**对齐，不是抓包验证过的完整客户端。
 
@@ -203,14 +249,14 @@ export default { name, inject, apply };   // 装载器取 default，inject 必�
 
 面板不展示 profile / 模型覆盖 / 高级覆盖等字段，客户端指纹一律使用该 client 的内置 profile（`profilesForClient` 的第一项）。版本号来自 `PLUGIN_VERSION`，构建时由 package.json version 注入，展示在标题胶囊与页脚；升级版本只需改 package.json。
 
-## 3.6 并发上限（0.3.0）
+## 附录 A. 并发上限（0.3.0）
 
 - 常量/字段集中在 src/types.ts（ProviderRule.concurrency、ConcurrencyStat、RuntimeState.concurrency），默认值语义固定为 **0 = 不限制**，上限 64。
 - 闸门实现 src/host/limiter.ts：按 providerId 的 active 计数 + FIFO waiter 队列；槽位在流首次拉取时申请、在 done/throw/return 释放并直接移交队首，保证 active ≤ limit 且无饥饿。
 - 修改并发相关行为时必须同步：src/host/config.ts 的 alidateRule 范围校验、
 ormalizeConfig / saveProvider 的重置保留逻辑、src/index.ts 的 concurrencyStats() 与 limiter.wrap() 调用点、客户端 parseConcurrency 与 alidConcurrencyStats。
 
-## 3.7 缓存断点与 prompt_cache_key（v0.3.2）
+## 附录 B. 缓存断点与 prompt_cache_key（v0.3.2）
 
 缓存是**前缀式**的：断点打在哪个块，就缓存到那个块为止。旧实现把所有断点都打在 `system` 上，等于每轮都把整段对话重算一遍。
 

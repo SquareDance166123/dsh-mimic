@@ -83,7 +83,24 @@ const CODEX = {
         ],
     },
 };
-const PROFILES = [CLAUDE_SOURCE, CLAUDE_COMPATIBILITY, CODEX];
+const ANTIGRAVITY = {
+    id: 'antigravity/cli/1.5.17', client: 'antigravity', version: '1.5.17',
+    label: 'Antigravity CLI 1.5.17 · Gemini generateContent (agy)',
+    os: 'Windows', arch: 'x86_64', cl: '982146307', authMethod: 'consumer',
+    endpoint: 'https://daily-cloudcode-pa.googleapis.com',
+    path: '/v1internal:streamGenerateContent?alt=sse',
+    thinking: 'high', projectId: '', xClient: '', aim: '', extraHeaders: {},
+    evidence: {
+        kind: 'reference-specification', captureVerified: false,
+        description: 'Antigravity wire shape reconstructed from pi-antigravity 0.16.0 and opencode-antigravity-auth 2.1.2 sources plus local agy.exe 1.5.17 string evidence (aidev_client UA family, cloudcode-pa endpoints, X-Goog-* headers, v1internal streamGenerateContent). Not a capture-verified tuple.',
+        sources: [
+            'https://registry.npmjs.org/pi-antigravity/0.16.0',
+            'https://registry.npmjs.org/opencode-antigravity-auth/2.1.2',
+            '%LOCALAPPDATA%/Local/agy/bin/agy.exe',
+        ],
+    },
+};
+const PROFILES = [CLAUDE_SOURCE, CLAUDE_COMPATIBILITY, CODEX, ANTIGRAVITY];
 /** Replays the selected first-party API-key/agentic beta branch; feature-flag betas are not invented. */
 export function claudeBetas(profile, model) {
     if (profile.betaPolicy === 'fixed')
@@ -117,5 +134,9 @@ export function resolveProfile(rule) {
             beta: [...(o.beta ?? base.beta)], betaPolicy: o.beta === undefined ? base.betaPolicy : 'fixed', betaMarkers: { ...base.betaMarkers },
             identity: o.identity ?? base.identity, metadataFormat: o.metadataFormat ?? base.metadataFormat,
             cache: { ...base.cache }, headers: { ...base.headers }, billing: { ...base.billing, sampleIndices: [...base.billing.sampleIndices] } };
-    return { ...base, ...common, client: 'codex', originator: o.originator ?? base.originator, instructions: o.instructions ?? base.instructions };
+    if (base.client === 'codex')
+        return { ...base, ...common, client: 'codex', originator: o.originator ?? base.originator, instructions: o.instructions ?? base.instructions };
+    return { ...base, ...common, client: 'antigravity', os: o.os ?? base.os, arch: o.arch ?? base.arch, cl: o.cl ?? base.cl,
+        thinking: o.thinking ?? base.thinking, projectId: o.projectId ?? base.projectId,
+        xClient: o.xClient ?? base.xClient, aim: o.aim ?? base.aim };
 }

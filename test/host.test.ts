@@ -101,7 +101,8 @@ test('rule validation rejects identity header credential suffixes and permits le
   for (const header of ['authorization', 'cookie', 'x-stainless-api-key', 'x-codex-device-id', 'x-codex-access-token', 'x-stainless-authentication']) {
     assert.throws(() => validateRule({ client: 'claude-code', overrides: { extraHeaders: { [header]: 'secret' } } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_HEADERS');
   }
-  for (const header of ['x-client-request-id', 'x-claude-code-session-id', 'session_id']) assert.equal(validateRule({ client: 'claude-code', overrides: { extraHeaders: { [header]: 'fixture' } } }).overrides?.extraHeaders?.[header], 'fixture');
+  for (const header of ['x-client-request-id', 'x-claude-code-session-id', 'session_id', 'x-business']) assert.equal(validateRule({ client: 'claude-code', overrides: { extraHeaders: { [header]: 'fixture' } } }).overrides?.extraHeaders?.[header], 'fixture');
+  assert.throws(() => validateRule({ client: 'claude-code', overrides: { extraHeaders: { accept: 'fixture' } } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_HEADERS');
   assert.throws(() => validateRule({ client: 'codex', overrides: { extraHeaders: { originator: 'line\r\ninjected' } } }));
   assert.throws(() => validateRule({ client: 'codex', profile: 'claude-code-2.1.63' }));
 });
@@ -121,6 +122,7 @@ test('panel saves current supplier only; removed suppliers remain blocked and dr
 test('protocol routing recognizes only generation endpoints', () => {
   assert.equal(detectProtocol('https://fixture.invalid/prefix/v1/messages?beta=true'), 'anthropic-messages'); assert.equal(detectProtocol('https://fixture.invalid/prefix/v1/responses/'), 'openai-responses');
   assert.equal(detectProtocol('https://fixture.invalid/v1/chat/completions'), 'openai-chat-completions'); assert.equal(detectProtocol('https://fixture.invalid/v1/files'), undefined); assert.equal(detectProtocol('https://fixture.invalid/oauth/token'), undefined);
+  assert.equal(detectProtocol('https://fixture.invalid/prefix/v1internal:streamGenerateContent?alt=sse'), 'gemini-generate-content');
 });
 test('outside scope and None calls pass the exact native input/init without touching getters', async () => {
   let calls = 0; const input = new URL('https://fixture.invalid/v1/chat/completions');

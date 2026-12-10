@@ -18,11 +18,14 @@ export function defaultConfig() {
 function object(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function text(v, max = 1024) { return typeof v === 'string' && v.length <= max; }
 const blocked = new Set(['__proto__', 'constructor', 'prototype']);
-const identityHeader = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client)$/i;
+const identityHeader = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client|x-goog-[a-z-]+|client-metadata)$/i;
 const privateHeader = /(?:^|[-_])(auth(?:orization|entication)?|api[-_]?key|token|credential|secret|password|cookie|account(?:[-_]?id)?|device(?:[-_]?id)?)(?:$|[-_])/i;
+// Custom extraHeaders must be RFC 7230 tokens that are neither transport-reserved nor credentials.
+const customHeader = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const reservedHeader = /^(host|accept|content-type|content-length|content-encoding|connection|transfer-encoding|upgrade|expect|te)$/i;
 export function validateRule(value) {
-    if (!object(value) || !['none', 'claude-code', 'codex'].includes(String(value.client)))
-        throw new RpcError('INVALID_RULE', '请选择 None、Claude Code 或 Codex。');
+    if (!object(value) || !['none', 'claude-code', 'codex', 'antigravity'].includes(String(value.client)))
+        throw new RpcError('INVALID_RULE', '请选择 None、Claude Code、Codex 或 Antigravity。');
     const rule = { client: value.client };
     if (value.profile !== undefined) {
         if (!text(value.profile, 120))
@@ -67,7 +70,7 @@ export function validateRule(value) {
         if (!object(value.overrides))
             throw new RpcError('INVALID_OVERRIDES', '高级覆盖应为 JSON 对象。');
         const overrides = {};
-        const stringKeys = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'instructions', 'originator', 'accountId', 'deviceId'];
+        const stringKeys = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'instructions', 'originator', 'accountId', 'deviceId', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'];
         for (const key of stringKeys)
             if (value.overrides[key] !== undefined) {
                 if (!text(value.overrides[key], key === 'instructions' ? 250000 : 4096))
@@ -78,6 +81,11 @@ export function validateRule(value) {
             if (!['legacy', 'json'].includes(String(value.overrides.metadataFormat)))
                 throw new RpcError('INVALID_OVERRIDES', 'metadataFormat 应为 legacy 或 json。');
             overrides.metadataFormat = value.overrides.metadataFormat;
+        }
+        if (value.overrides.thinking !== undefined) {
+            if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(String(value.overrides.thinking)))
+                throw new RpcError('INVALID_OVERRIDES', 'thinking 应为 off/minimal/low/medium/high/xhigh。');
+            overrides.thinking = value.overrides.thinking;
         }
         if (value.overrides.beta !== undefined) {
             const beta = value.overrides.beta;
@@ -90,8 +98,8 @@ export function validateRule(value) {
                 throw new RpcError('INVALID_HEADERS', '客户端身份头格式无效。');
             const headers = {};
             for (const [name, val] of Object.entries(value.overrides.extraHeaders)) {
-                if (!identityHeader.test(name) || privateHeader.test(name) || !text(val, 4096) || /[\r\n]/.test(val))
-                    throw new RpcError('INVALID_HEADERS', '高级头仅接受客户端身份字段：' + name);
+                if (privateHeader.test(name) || (!identityHeader.test(name) && (!customHeader.test(name) || reservedHeader.test(name))) || !text(val, 4096) || /[\r\n]/.test(val))
+                    throw new RpcError('INVALID_HEADERS', '请求头名称应为合法头名且不能是凭证字段：' + name);
                 headers[name] = val;
             }
             overrides.extraHeaders = headers;

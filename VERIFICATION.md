@@ -9,19 +9,19 @@
 ```bash
 pnpm run typecheck     # tsc --noEmit
 pnpm run build         # 生成 dist/（宿主 ESM + 浏览器 ModuleLoader bundle）
-pnpm test              # 构建 + 5 个测试文件
+pnpm test              # 构建 + 11 个测试文件
 pnpm run test:runtime  # 真实抽取的 Cordis / LlmRuntime 兼容性
 pnpm run pack          # 生成 release/*.tgz
 ```
 
-### 当前基线（2026-11-25，node v24.22.0 / pnpm 11.28.9）
+### 当前基线（2026-12-10，node v24.22.0 / pnpm 11.28.9）
 
 | 检查 | 结果 |
 | --- | --- |
 | `pnpm run typecheck` | 通过，无错误 |
-| `pnpm run build` | `Built host ESM and browser ModuleLoader bundle (5 local modules).` |
-| `pnpm test` | **179 / 179 通过**，0 失败，约 484ms |
-| `pnpm run test:runtime` | **9 / 9 通过**，用实际抽取的 Cordis 4.1.0 与 LlmRuntime 0.2.2-rc.5 跑通挂载 |
+| `pnpm run build` | `Built host ESM and browser ModuleLoader bundle (11 local modules).` |
+| `pnpm test` | **340 / 340 通过**，0 失败，约 1.7s（含 Antigravity 转换、Gemini 用量与回译、自定义请求头文本解析与拦截） |
+| `pnpm run test:runtime` | **10 / 10 通过**，用实际抽取的 Cordis 4.1.0 与 LlmRuntime 0.2.2-rc.5 跑通挂载（需先按第 1 节抽取运行时到 `evidence/`，该目录不入库） |
 
 复现命令必须包含构建步骤：`pnpm test` 自带 `node scripts/build.mjs`，直接 `node --test build/...` 会用到过期产物。
 
@@ -31,10 +31,11 @@ pnpm run pack          # 生成 release/*.tgz
 
 | 文件 | 覆盖 |
 | --- | --- |
-| `test/core.test.ts` | 档案固定、Codex 模板 SHA256 与字节数、版本一致性、`none`/模型不匹配零副作用、Claude 头体完整结构、metadata 保留、日期归一化、cache 断点上限、工具名结构化剥离与冲突、三协议互转、Codex 模板注入、跨协议图片/PDF、错误路径、extraHeaders 断言、SOURCE 与兼容 profile 分支差异 |
+| `test/core.test.ts` | 档案固定、Codex 模板 SHA256 与字节数、版本一致性、`none`/模型不匹配零副作用、Claude 头体完整结构、metadata 保留、日期归一化、cache 断点上限、工具名结构化剥离与冲突、三协议互转、Codex 模板注入、跨协议图片/PDF、错误路径、Antigravity 转换（fingerprint/请求外壳/模型路由）、extraHeaders 断言、SOURCE 与兼容 profile 分支差异 |
+| `test/usage.test.ts` | Gemini generateContent 用量（candidates+thoughts、SSE EOF 完结、非法计数缺席）、三协议用量解析、stop 映射 |
 | `test/host.test.ts` | 配置与 revision 冲突、provider 发现、协议路由、作用域短路、原子变换、async generator 作用域、transport lease 引用计数、监听脱敏、RPC HTTP 端点、**本地捕获端点端到端** |
-| `test/client.test.ts` | 设置面板槽位注册、供应商选择、模型 ID 解析、脱敏投影、脏状态与草稿、RPC 同源与修订、监听投影脱敏 |
-| `test/response.test.ts` | 三协议 JSON / SSE 回译、并行工具分片、usage/stop/cache、UTF-8/CRLF/EOF、取消传播、事件大小上限、终态快照预算 |
+| `test/client.test.ts` | 设置面板槽位注册、供应商选择、模型 ID 解析、脱敏投影、脏状态与草稿、RPC 同源与修订、监听投影脱敏、自定义请求头（公开名透传 / 保留名与私有名拒绝） |
+| `test/response.test.ts` | 三协议 JSON / SSE 回译、Gemini JSON/SSE 桥（thinking 签名、工具调用、EOF usage）、并行工具分片、usage/stop/cache、UTF-8/CRLF/EOF、取消传播、事件大小上限、终态快照预算 |
 | `test/bundle.test.ts` | 编译产物能被 ModuleLoader 加载、默认 apply 注册、无槽位时不伪造 DOM |
 | `test/listener-privacy.test.mjs` | 监听日志不改变出站请求、id 本地化、同一脱敏常量 |
 | `test/runtime.test.ts` | 真实 Cordis / LlmRuntime 兼容性 |
@@ -117,6 +118,13 @@ createServer((req, res) => {
 
 - [ ] `originator` = `codex_cli_rs`
 - [ ] `user-agent` 以 `codex` 形态匹配 `originator/0.107.0 (Windows 10.0.26100; x86_64) unknown`
+
+**伪装为 Antigravity：**
+
+- [ ] `user-agent` = `antigravity/cli/1.5.17 (aidev_client; os_type=Windows; arch=x86_64; cl=982146307; auth_method=consumer)`
+- [ ] URL = `https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse`
+- [ ] 请求体含 `requestType: 'agent'`、`userAgent: 'antigravity'`、`requestId` 形如 `agent/<uuid>/…`、`generationConfig.thinkingConfig` 按模型档位
+- [ ] 不存在 `anthropic-version` / `anthropic-beta` 等 Claude 头
 - [ ] `body.instructions` 存在且长度与模板一致（约 7.5K 字符）
 - [ ] `body.instructions` 每次请求都携带（无会话缓存依赖）
 - [ ] `body.base_instructions` **不出现**（已降级为 developer input）
@@ -155,7 +163,7 @@ createServer((req, res) => {
 - 上游网关是否接受未验证。
 - Codex 端无完整客户端抓包；OS/terminal 为 fixture 值。
 
-这些限制与 `FINGERPRINT.md` 第 6 节、`profiles/*.json` 的 `evidence.notVerified` 保持一致。
+这些限制与 `FINGERPRINT.md` 第 7 节、`profiles/*.json` 的 `evidence.notVerified` 保持一致。
 ## Client UI 槽位（左侧栏入口）
 - 客户端现在注册三类槽位（见 src/client/slots.ts 的 registerClientUi）：settings.section（id=PANEL_ID，order 40，落在设置页）、main（key=PANEL_ID，主区面板）、sidebar.panellist（id=PANEL_ID，order 30，左侧栏图标行 + label）。旧版只有 settings.section，所以左侧栏看不到入口。
 - 契约测试：test/client.test.ts 断言注入顺序 ['settings.section','main','sidebar.panellist'] 及描述符（settings id=PANEL_ID/order40；main key=PANEL_ID；sidebar id=PANEL_ID/order30）；test/bundle.test.ts 断言三条 registration、清理函数、以及 render 元素（ProviderClientPanel×2、SidebarIcon，props.size===16）。

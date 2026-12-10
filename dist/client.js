@@ -813,6 +813,7 @@ const CLIENTS = [
     { id: 'none', label: '原样请求', short: 'N', description: '保持原始请求' },
     { id: 'claude-code', label: 'Claude Code', short: 'C', description: 'Anthropic Messages' },
     { id: 'codex', label: 'Codex', short: 'C', description: 'OpenAI Responses' },
+    { id: 'antigravity', label: 'Antigravity', short: 'A', description: 'Gemini GenerateContent' },
 ];
 const clientLabel = (client) => CLIENTS.find(item => item.id === client)?.label ?? client;
 function hostOf(url) {
@@ -1051,10 +1052,38 @@ function ProviderClientPanel({ api: providedApi } = {}) {
             } }, h('option', { value: 'queue' }, '排队'), h('option', { value: 'reject' }, '报错')))), h('div', { role: 'cell', className: 'pcs-provider-state' }, h('span', { className: 'pcs-row-chip ' + stateClass }, h('span', { className: 'pcs-badge-dot', 'aria-hidden': true }), state)), h('div', { role: 'cell', className: 'pcs-provider-remove' }, button('移除', () => removeProviderRow(provider.id), { className: 'pcs-button-quiet pcs-remove-button', disabled: blocked })));
     }))
         : h('div', { className: 'pcs-board-empty' }, h('strong', null, '还没有添加供应商'), h('p', null, '点「新增供应商」从 DSH 已有的 ' + catalog.length + ' 个供应商中选择，最多 ' + model_js_1.MAX_PROVIDERS + ' 个。'), button('新增供应商', () => setAdding(true), { primary: true, disabled: !available.length || blocked }))) : null;
+    const selectedProvider = providers.find(provider => provider.id === session.selectedProviderId);
+    const selectedDraft = selectedProvider ? session.drafts[selectedProvider.id] : undefined;
+    const headerProblem = (() => {
+        if (!selectedDraft)
+            return '';
+        try {
+            (0, model_js_1.parseHeaderLines)(selectedDraft.form.headersText);
+            return '';
+        }
+        catch (failure) {
+            return failure instanceof Error ? failure.message : '请检查自定义请求头。';
+        }
+    })();
+    const headersCard = selectedProvider && selectedDraft && snapshot
+        ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' }, h('div', { className: 'pcs-card-head' }, h('div', null, h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'), h('h3', { id: fieldId + '-headers' }, '自定义请求头'), h('p', { className: 'pcs-card-sub' }, '每行一个 Name: Value，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')), h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)), h('div', { className: 'pcs-card-body' }, h('textarea', {
+            className: 'pcs-control pcs-headers-input' + (headerProblem ? ' is-invalid' : ''),
+            rows: 4, spellCheck: false, placeholder: 'x-request-source: desktop\nx-client-trace: on',
+            'aria-label': selectedProvider.label + ' 的自定义请求头',
+            'aria-invalid': headerProblem ? 'true' : undefined,
+            disabled: blocked,
+            value: selectedDraft.form.headersText,
+            onChange: (event) => {
+                patchFor(selectedProvider.id, { headersText: event.currentTarget.value });
+            },
+        }), headerProblem
+            ? h('p', { className: 'pcs-field-error', role: 'alert' }, headerProblem)
+            : h('p', { className: 'pcs-field-hint' }, '连接、鉴权、Cookie 与传输层头不可覆盖；最多 64 项，保存后立即生效。')))
+        : null;
     const overview = snapshot ? h('aside', { className: 'pcs-overview', 'aria-label': '运行概况' }, h('div', { className: 'pcs-overview-status ' + (transportActive ? 'is-ready' : 'is-waiting'), title: snapshot.runtime.detail }, h('span', { className: 'pcs-status-icon', 'aria-hidden': true }, transportActive ? '✓' : '·'), h('div', null, h('span', { className: 'pcs-overview-caption' }, '运行概况'), h('strong', null, statusLabel(snapshot.runtime.transport)))), h('div', { className: 'pcs-metric' }, h('span', null, '供应商'), h('strong', null, String(providers.length))), h('div', { className: 'pcs-metric' }, h('span', null, '模拟中'), h('strong', null, String(simulating.length))), h('div', { className: 'pcs-metric' }, h('span', null, '当前并发'), h('strong', null, concurrencyStat ? concurrencyStat.active + ' / ' + concurrencyStat.limit : '—'))) : null;
     return h('section', { className: 'pcs-root', 'aria-labelledby': fieldId + '-title', 'aria-busy': blocked }, h('style', null, styles_js_1.PANEL_CSS + cache_styles_js_1.CACHE_CSS), h('header', { className: 'pcs-hero' }, h('div', { className: 'pcs-brand-lockup' }, h('img', { className: 'pcs-brand-logo', src: brand_js_1.LOGO_DATA_URI, alt: '', width: 44, height: 44, draggable: false }), h('div', null, h('div', { className: 'pcs-eyebrow' }, 'DSH PLUGIN · WIRE IDENTITY'), h('h2', { className: 'pcs-title', id: fieldId + '-title' }, slots_js_1.PANEL_TITLE, h('span', { className: 'pcs-version' }, 'v' + types_js_1.PLUGIN_VERSION)), h('p', { className: 'pcs-subtitle' }, '供应商配置与缓存表现，一屏掌握。'))), h('div', { className: 'pcs-header-actions' }, notice ? h('span', { className: 'pcs-notice', role: 'status' }, notice) : null, h('button', { type: 'button', className: 'pcs-button pcs-refresh', disabled: blocked, onClick: () => { void run('refresh', { action: 'state' }); } }, busy === 'refresh' ? h('span', { className: 'pcs-spin', 'aria-hidden': true }) : h('span', { 'aria-hidden': true }, '↻'), busy === 'refresh' ? '刷新中…' : '刷新'))), snapshot ? h('div', { className: 'pcs-current' + (simulating.length ? '' : ' pcs-current-idle') }, h('span', { className: 'pcs-current-heading' }, h('span', { className: 'pcs-live-dot', 'aria-hidden': true }), '当前模拟'), simulating.length ? simulating.map(({ provider, rule }) => h('button', { type: 'button', key: provider.id, className: 'pcs-current-chip', disabled: blocked,
         'aria-pressed': provider.id === session.selectedProviderId, onClick: () => chooseProvider(provider.id) }, h('strong', null, provider.label), h('span', null, clientLabel(rule.client) + ' · ' + (rule.profile ?? '默认 profile') + (rule.concurrency ? ' · 并发 ' + rule.concurrency : ''))))
-        : h('span', { className: 'pcs-muted' }, '未启用 · 添加供应商后选择客户端并保存')) : null, session.revisionStale ? h('div', { className: 'pcs-banner pcs-banner-warning', role: 'alert' }, '配置已更新，请刷新后再保存。') : null, error ? h('div', { className: 'pcs-banner pcs-banner-error', role: 'alert' }, error) : null, !snapshot ? h('div', { className: 'pcs-empty' }, h('strong', null, busy === 'refresh' ? '正在连接 DSH' : '尚未读取状态'), '正在读取供应商配置，请稍候。') : null, snapshot && !catalog.length ? h('div', { className: 'pcs-empty' }, h('strong', null, '尚未发现可用供应商'), '先在 DSH 供应商设置里配置模型连接，再刷新此面板。') : null, snapshot && catalog.length ? board : null, snapshot ? h('div', { className: 'pcs-layout pcs-layout-solo' }, h('div', { className: 'pcs-dashboard' }, overview, session.selectedProviderId ? h(cache_panel_js_1.CacheInspector, { key: session.selectedProviderId, state: snapshot, providerId: session.selectedProviderId }) : null)) : null);
+        : h('span', { className: 'pcs-muted' }, '未启用 · 添加供应商后选择客户端并保存')) : null, session.revisionStale ? h('div', { className: 'pcs-banner pcs-banner-warning', role: 'alert' }, '配置已更新，请刷新后再保存。') : null, error ? h('div', { className: 'pcs-banner pcs-banner-error', role: 'alert' }, error) : null, !snapshot ? h('div', { className: 'pcs-empty' }, h('strong', null, busy === 'refresh' ? '正在连接 DSH' : '尚未读取状态'), '正在读取供应商配置，请稍候。') : null, snapshot && !catalog.length ? h('div', { className: 'pcs-empty' }, h('strong', null, '尚未发现可用供应商'), '先在 DSH 供应商设置里配置模型连接，再刷新此面板。') : null, snapshot && catalog.length ? board : null, snapshot && catalog.length ? headersCard : null, snapshot ? h('div', { className: 'pcs-layout pcs-layout-solo' }, h('div', { className: 'pcs-dashboard' }, overview, session.selectedProviderId ? h(cache_panel_js_1.CacheInspector, { key: session.selectedProviderId, state: snapshot, providerId: session.selectedProviderId }) : null)) : null);
 }
 /** The main slot supplies bounded space; overflow remains available on small screens and large text. */
 function ProviderClientPage(props = {}) {
@@ -1093,6 +1122,8 @@ exports.defaultProfileId = defaultProfileId;
 exports.parseModelIds = parseModelIds;
 exports.ruleToDraft = ruleToDraft;
 exports.setDraftClient = setDraftClient;
+exports.headerLines = headerLines;
+exports.parseHeaderLines = parseHeaderLines;
 exports.isDraftDirty = isDraftDirty;
 exports.parseOverrides = parseOverrides;
 exports.parseConcurrency = parseConcurrency;
@@ -1123,14 +1154,17 @@ const types_js_1 = require("../types.js");
 const cache_model_js_1 = require("./cache-model.js");
 exports.EDITABLE_OVERRIDE_KEYS = [
     'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-    'metadataFormat', 'extraHeaders',
+    'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim',
 ];
-const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator'];
+const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'];
 const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'];
 const PRIVATE_KEY = /authorization|cookie|apikey|token|password|secret|credential|accountid|deviceid|sessionid|requestid|userid/i;
 // Match the host identity-header contract; request/session IDs are editable but still redacted in listener entries.
-const CLIENT_IDENTITY_HEADER = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client)$/i;
+const CLIENT_IDENTITY_HEADER = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client|x-goog-[a-z-]+|client-metadata)$/i;
 const PRIVATE_IDENTITY_HEADER = /(?:^|[-_])(auth(?:orization|entication)?|api[-_]?key|token|credential|secret|password|cookie|account(?:[-_]?id)?|device(?:[-_]?id)?)(?:$|[-_])/i;
+// Custom wire headers: any RFC 7230 token that is neither transport-reserved nor credential-named.
+const CUSTOM_IDENTITY_HEADER = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const RESERVED_IDENTITY_HEADER = /^(host|accept|content-type|content-length|content-encoding|connection|transfer-encoding|upgrade|expect|te)$/i;
 const PRIVATE_CONTENT = /^(system|instructions|messages|input|output|prompt|content|text|arguments|tools|tool_?results?|tool_?calls?)$/i;
 const MASK = '[REDACTED]';
 class DraftValidationError extends Error {
@@ -1156,7 +1190,9 @@ function isObject(value) {
 }
 function privateKey(key) { return PRIVATE_KEY.test(key.replace(/[-_\s]/g, '')); }
 function editableIdentityHeader(key) {
-    return CLIENT_IDENTITY_HEADER.test(key) && !PRIVATE_IDENTITY_HEADER.test(key);
+    if (PRIVATE_IDENTITY_HEADER.test(key))
+        return false;
+    return CLIENT_IDENTITY_HEADER.test(key) || (CUSTOM_IDENTITY_HEADER.test(key) && !RESERVED_IDENTITY_HEADER.test(key));
 }
 /** Display projection only: credentials and persistent account/device identity never enter the editor. */
 function visibleOverrides(overrides) {
@@ -1170,6 +1206,8 @@ function visibleOverrides(overrides) {
         result.beta = overrides.beta.filter(value => typeof value === 'string');
     if (overrides.metadataFormat === 'legacy' || overrides.metadataFormat === 'json')
         result.metadataFormat = overrides.metadataFormat;
+    if (overrides.thinking === 'off' || overrides.thinking === 'minimal' || overrides.thinking === 'low' || overrides.thinking === 'medium' || overrides.thinking === 'high' || overrides.thinking === 'xhigh')
+        result.thinking = overrides.thinking;
     if (typeof overrides.instructions === 'string')
         result.instructions = overrides.instructions;
     if (overrides.extraHeaders && isObject(overrides.extraHeaders)) {
@@ -1236,12 +1274,16 @@ function ruleToDraft(rule, profiles) {
     const overrides = visibleOverrides(rule?.overrides);
     const instructionsText = overrides.instructions ?? '';
     delete overrides.instructions;
+    // Custom headers own a dedicated editor; keep them out of the advanced JSON so both cannot drift.
+    const headersText = headerLines(overrides.extraHeaders);
+    delete overrides.extraHeaders;
     return {
         client,
         profile: client === 'none' ? '' : rule?.profile ?? defaultProfileId(profiles, client),
         restrictModels: Boolean(rule?.modelIds?.length),
         modelIdsText: rule?.modelIds?.join('\n') ?? '',
         overridesText: JSON.stringify(overrides, null, 2),
+        headersText,
         instructionsText,
         concurrencyText: rule?.concurrency ? String(rule.concurrency) : '',
         concurrencyMode: rule?.concurrencyMode === 'reject' ? 'reject' : 'queue',
@@ -1251,6 +1293,50 @@ function setDraftClient(draft, client, profiles) {
     if (draft.client === client)
         return draft;
     return { ...draft, client, profile: client === 'none' ? '' : defaultProfileId(profiles, client) };
+}
+/** Renders stored custom headers as one `Name: Value` per line, sorted for a stable draft. */
+function headerLines(headers) {
+    if (!headers)
+        return '';
+    return Object.keys(headers).sort((a, b) => a.localeCompare(b)).map(key => key + ': ' + headers[key]).join('\n');
+}
+/** Parses the panel's header editor; blank lines and `#` comments are skipped. */
+function parseHeaderLines(text) {
+    const entries = [];
+    const seen = new Set();
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#'))
+            continue;
+        const at = line.indexOf(':');
+        if (at <= 0)
+            throw new DraftValidationError('自定义请求头每行应为 Name: Value 形式。');
+        const name = line.slice(0, at).trim();
+        const value = line.slice(at + 1).trim();
+        if (!editableIdentityHeader(name))
+            throw new DraftValidationError('请求头 ' + name + ' 不是可自定义的公开头名（连接、鉴权与凭证字段不可覆盖）。');
+        if (!value)
+            throw new DraftValidationError('请求头 ' + name + ' 缺少取值。');
+        if (value.length > 4096)
+            throw new DraftValidationError('请求头 ' + name + ' 的取值超过 4096 字符。');
+        const folded = name.toLowerCase();
+        if (seen.has(folded))
+            throw new DraftValidationError('请求头 ' + name + ' 重复填写。');
+        seen.add(folded);
+        entries.push([name, value]);
+    }
+    if (entries.length > 64)
+        throw new DraftValidationError('自定义请求头最多 64 项。');
+    return entries.length ? Object.fromEntries(entries) : undefined;
+}
+function headerKey(text) {
+    try {
+        const parsed = parseHeaderLines(text);
+        return parsed ? Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b)) : [];
+    }
+    catch {
+        return ['invalid-headers', text];
+    }
 }
 function stableValue(value) {
     if (Array.isArray(value))
@@ -1271,7 +1357,8 @@ function draftKey(draft) {
         overrides = ['invalid-json', draft.overridesText];
     }
     return JSON.stringify([draft.client, draft.profile.trim(), draft.restrictModels,
-        draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, draft.instructionsText, concurrency, draft.concurrencyMode]);
+        draft.restrictModels ? parseModelIds(draft.modelIdsText).sort() : [], overrides, headerKey(draft.headersText),
+        draft.instructionsText, concurrency, draft.concurrencyMode]);
 }
 function isDraftDirty(draft) { return draftKey(draft.form) !== draftKey(draft.baseline); }
 function parseOverrides(text, instructions) {
@@ -1314,13 +1401,18 @@ function parseOverrides(text, instructions) {
             throw new DraftValidationError('metadataFormat 应为 legacy 或 json。');
         result.metadataFormat = input.metadataFormat;
     }
+    if (input.thinking !== undefined) {
+        if (typeof input.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(input.thinking))
+            throw new DraftValidationError('thinking 应为 off/minimal/low/medium/high/xhigh。');
+        result.thinking = input.thinking;
+    }
     if (input.extraHeaders !== undefined) {
         if (!isObject(input.extraHeaders) || Object.keys(input.extraHeaders).length > 64)
             throw new DraftValidationError('extraHeaders 应为最多 64 项的字符串键值对象。');
         const entries = Object.entries(input.extraHeaders);
         for (const [key, value] of entries) {
             if (!editableIdentityHeader(key) || typeof value !== 'string' || value.length > 4096 || /[\r\n]/.test(value)) {
-                throw new DraftValidationError('额外请求头仅支持列出的客户端身份字段；值应为最多 4096 字符的单行字符串。');
+                throw new DraftValidationError('额外请求头名称应为合法单行头名且不能是凭证字段；值应为最多 4096 字符的单行字符串。');
             }
         }
         result.extraHeaders = Object.fromEntries(entries);
@@ -1368,7 +1460,18 @@ function draftToRule(draft, profiles) {
         rule.modelIds = models;
     }
     const overrides = parseOverrides(draft.overridesText, draft.instructionsText);
-    if (overrides)
+    const headers = parseHeaderLines(draft.headersText);
+    if (headers) {
+        if (overrides?.extraHeaders)
+            throw new DraftValidationError('自定义请求头请填写在「自定义请求头」文本框中，不要同时写进高级覆盖 JSON。');
+        if (overrides) {
+            overrides.extraHeaders = headers;
+            rule.overrides = overrides;
+        }
+        else
+            rule.overrides = { extraHeaders: headers };
+    }
+    else if (overrides)
         rule.overrides = overrides;
     return rule;
 }
@@ -1622,13 +1725,13 @@ function redactListenerEntry(entry) {
         ...(entry.requestedEffort !== undefined ? { requestedEffort: entry.requestedEffort } : {}),
         ...(entry.error ? { error: redactText(entry.error) } : {}) };
 }
-const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions'];
+const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions', 'gemini-generate-content'];
 function stringList(value) { return Array.isArray(value) && value.every(item => typeof item === 'string'); }
 function validListenerEntry(value) {
     if (!isObject(value))
         return false;
     return ['id', 'time', 'providerId', 'modelId', 'profile', 'url'].every(key => typeof value[key] === 'string')
-        && (value.client === 'claude-code' || value.client === 'codex')
+        && (value.client === 'claude-code' || value.client === 'codex' || value.client === 'antigravity')
         && PROTOCOLS.includes(String(value.protocol)) && PROTOCOLS.includes(String(value.targetProtocol))
         && isObject(value.headers) && Object.values(value.headers).every(header => typeof header === 'string')
         && isObject(value.body) && (value.status === undefined || typeof value.status === 'number')
@@ -1665,7 +1768,7 @@ function validPanelState(value) {
         || !validConcurrencyStats(value.runtime.concurrency) || !validCacheStats(value.runtime.cache)
         || !(0, cache_model_js_1.validCacheReport)(value.runtime.cacheReport) || !(0, cache_model_js_1.validCacheDiagnostics)(value.runtime.cacheDiagnostics))
         return false;
-    return Object.values(config.providers).every(rule => isObject(rule) && ['none', 'claude-code', 'codex'].includes(String(rule.client))
+    return Object.values(config.providers).every(rule => isObject(rule) && ['none', 'claude-code', 'codex', 'antigravity'].includes(String(rule.client))
         && (rule.profile === undefined || typeof rule.profile === 'string')
         && (rule.modelIds === undefined || stringList(rule.modelIds))
         && (rule.concurrency === undefined || (Number.isSafeInteger(rule.concurrency) && Number(rule.concurrency) >= 0 && Number(rule.concurrency) <= 64))
@@ -1677,7 +1780,7 @@ function validPanelState(value) {
         && (provider.protocol === undefined || PROTOCOLS.includes(String(provider.protocol))))
         && Array.isArray(value.profiles) && value.profiles.every(profile => isObject(profile)
         && ['id', 'label', 'version', 'evidence'].every(key => typeof profile[key] === 'string')
-        && (profile.client === 'claude-code' || profile.client === 'codex'))
+        && (profile.client === 'claude-code' || profile.client === 'codex' || profile.client === 'antigravity'))
         && Array.isArray(value.entries) && value.entries.every(validListenerEntry);
 }
 function createPanelApi(fetcher) {
@@ -1980,6 +2083,10 @@ exports.PANEL_CSS = String.raw `
 }
 @media (max-width: 900px), (max-height: 760px) { .pcs-root { padding: 14px 18px; } }
 @media (max-width: 520px) { .pcs-root { padding: 14px 12px; } }
+.pcs-root .pcs-headers-input { min-height: 96px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.65; resize: vertical; }
+.pcs-root .pcs-headers-input.is-invalid { border-color: #d9534f; }
+.pcs-root .pcs-field-hint { margin-top: 6px; color: var(--pcs-muted); font-size: 11px; line-height: 1.5; }
+.pcs-root .pcs-field-error { margin-top: 6px; color: #d9534f; font-size: 11px; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) { .pcs-root *, .pcs-root *::before, .pcs-root *::after { animation: none !important; transition: none !important; } }
 `;
 
@@ -1990,7 +2097,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.API_PATH = exports.SETTINGS_NS = exports.PLUGIN_VERSION = exports.PLUGIN_NAME = void 0;
 exports.PLUGIN_NAME = 'dsh-mimic';
 /** Build replaces this marker with package.json version; the test suite asserts they match. */
-exports.PLUGIN_VERSION = '0.6.0';
+exports.PLUGIN_VERSION = '0.7.0';
 exports.SETTINGS_NS = 'dsh-mimic';
 exports.API_PATH = '/dsh-mimic/api';
 /** RPC: state {}; save {providerId,rule,revision}; listener {enabled,revision}; logs {}; clear {}. */

@@ -7,8 +7,9 @@ const INPUT_KEYS: Record<WireProtocol, readonly string[]> = {
   'openai-chat-completions': [...COMMON, 'messages', 'max_tokens', 'max_completion_tokens', 'parallel_tool_calls', 'response_format', 'reasoning_effort', 'stream_options', 'store', 'user', 'safety_identifier', 'functions', 'function_call', 'stop'],
   'openai-responses': [...COMMON, 'input', 'instructions', 'base_instructions', 'max_output_tokens', 'parallel_tool_calls', 'text', 'reasoning', 'store', 'include', 'prompt_cache_key', 'prompt_cache_retention', 'safety_identifier', 'user', 'previous_response_id', 'conversation', 'truncation', 'background', 'stream_options'],
   'anthropic-messages': [...COMMON, 'messages', 'system', 'max_tokens', 'stop_sequences', 'top_k', 'thinking', 'output_config', 'cache_control', 'context_management', 'container'],
+  'gemini-generate-content': [...COMMON, 'contents', 'systemInstruction', 'generationConfig', 'tools', 'toolConfig', 'sessionId', 'labels', 'project', 'requestType', 'userAgent', 'requestId'],
 };
-function validateCrossFields(body: JsonObject, protocol: WireProtocol): void {
+export function validateCrossFields(body: JsonObject, protocol: WireProtocol): void {
   for (const [key, value] of Object.entries(body)) {
     if (INPUT_KEYS[protocol].includes(key)) continue;
     if ((key === 'frequency_penalty' || key === 'presence_penalty') && value === 0) continue;

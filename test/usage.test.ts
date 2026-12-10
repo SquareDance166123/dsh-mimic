@@ -202,3 +202,18 @@ test('legacy extractUsage keeps its detection and also carries output tokens', (
   assert.deepEqual(extractUsage('{"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":75},"completion_tokens":7}}'), { ...sample(100, 75), output: 7 });
   assert.deepEqual(extractUsage(frame('message_start', { message: { usage: { input_tokens: 12, cache_read_input_tokens: 980 } } }) + frame('message_delta', { usage: { output_tokens: 5 } })), { ...sample(992, 980), output: 5 });
 });
+
+test('Gemini usage counts candidates plus thoughts as output and cached content as read', () => {
+  const meta = { promptTokenCount: 1000, cachedContentTokenCount: 750, candidatesTokenCount: 200, thoughtsTokenCount: 50, totalTokenCount: 1250 };
+  assert.deepEqual(collect({ usageMetadata: meta }, 'gemini-generate-content'), { sample: { ...sample(1000, 750), output: 250 }, state: 'complete', malformed: false, limitExceeded: false });
+  assert.deepEqual(readUsage(meta, 'gemini-generate-content'), { input: 1000, cached: 750, output: 250, reasoning: 50 });
+});
+test('Gemini SSE ends complete at EOF without a terminal frame', () => {
+  const data = { response: { candidates: [{ content: { parts: [{ text: 'hi' }] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4 } } };
+  const obs = stream('data: ' + JSON.stringify(data) + '\n\n', 'gemini-generate-content');
+  assert.equal(obs.state, 'complete');
+  assert.deepEqual(obs.sample, { ...sample(10, 0, 0, false), output: 4 });
+});
+test('Gemini unsafe token counts stay absent', () => {
+  assert.deepEqual(readUsage({ promptTokenCount: 1.5, candidatesTokenCount: -1, thoughtsTokenCount: 2 }, 'gemini-generate-content'), { output: 2, reasoning: 2 });
+});

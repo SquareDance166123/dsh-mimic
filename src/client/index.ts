@@ -5,7 +5,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest,
   configuredProviders, createPanelApi, dirtyProviderIds, emptyEditorSession, isDraftDirty,
   isRevisionConflict, markRevisionConflict, panelProviders, reconcileState, redactText,
-  removeProviderFromPanel, selectProvider, setDraftClient, simulatingRules, updateDraft,
+  parseHeaderLines, removeProviderFromPanel, selectProvider, setDraftClient, simulatingRules, updateDraft,
 } from './model.js';
 import type { PanelApi, PanelApiRequest, RuleDraft } from './model.js';
 import { PANEL_TITLE, registerClientUi, SLOT_SERVICE_ID } from './slots.js';
@@ -20,6 +20,7 @@ const CLIENTS: { id: ClientKind; label: string; description: string; short: stri
   { id: 'none', label: '原样请求', short: 'N', description: '保持原始请求' },
   { id: 'claude-code', label: 'Claude Code', short: 'C', description: 'Anthropic Messages' },
   { id: 'codex', label: 'Codex', short: 'C', description: 'OpenAI Responses' },
+  { id: 'antigravity', label: 'Antigravity', short: 'A', description: 'Gemini GenerateContent' },
 ];
 const clientLabel = (client: ClientKind): string => CLIENTS.find(item => item.id === client)?.label ?? client;
 function hostOf(url: string | undefined): string {
@@ -274,6 +275,38 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
         h('p', null, '点「新增供应商」从 DSH 已有的 ' + catalog.length + ' 个供应商中选择，最多 ' + MAX_PROVIDERS + ' 个。'),
         button('新增供应商', () => setAdding(true), { primary: true, disabled: !available.length || blocked }))) : null;
 
+  const selectedProvider = providers.find(provider => provider.id === session.selectedProviderId);
+  const selectedDraft = selectedProvider ? session.drafts[selectedProvider.id] : undefined;
+  const headerProblem = (() => {
+    if (!selectedDraft) return '';
+    try { parseHeaderLines(selectedDraft.form.headersText); return ''; }
+    catch (failure) { return failure instanceof Error ? failure.message : '请检查自定义请求头。'; }
+  })();
+  const headersCard = selectedProvider && selectedDraft && snapshot
+    ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' },
+      h('div', { className: 'pcs-card-head' },
+        h('div', null,
+          h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'),
+          h('h3', { id: fieldId + '-headers' }, '自定义请求头'),
+          h('p', { className: 'pcs-card-sub' }, '每行一个 Name: Value，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')),
+        h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)),
+      h('div', { className: 'pcs-card-body' },
+        h('textarea', {
+          className: 'pcs-control pcs-headers-input' + (headerProblem ? ' is-invalid' : ''),
+          rows: 4, spellCheck: false, placeholder: 'x-request-source: desktop\nx-client-trace: on',
+          'aria-label': selectedProvider.label + ' 的自定义请求头',
+          'aria-invalid': headerProblem ? 'true' : undefined,
+          disabled: blocked,
+          value: selectedDraft.form.headersText,
+          onChange: (event: { currentTarget: { value: string } }) => {
+            patchFor(selectedProvider.id, { headersText: event.currentTarget.value });
+          },
+        }),
+        headerProblem
+          ? h('p', { className: 'pcs-field-error', role: 'alert' }, headerProblem)
+          : h('p', { className: 'pcs-field-hint' }, '连接、鉴权、Cookie 与传输层头不可覆盖；最多 64 项，保存后立即生效。')))
+    : null;
+
   const overview = snapshot ? h('aside', { className: 'pcs-overview', 'aria-label': '运行概况' },
     h('div', { className: 'pcs-overview-status ' + (transportActive ? 'is-ready' : 'is-waiting'), title: snapshot.runtime.detail },
       h('span', { className: 'pcs-status-icon', 'aria-hidden': true }, transportActive ? '✓' : '·'),
@@ -303,6 +336,7 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
     !snapshot ? h('div', { className: 'pcs-empty' }, h('strong', null, busy === 'refresh' ? '正在连接 DSH' : '尚未读取状态'), '正在读取供应商配置，请稍候。') : null,
     snapshot && !catalog.length ? h('div', { className: 'pcs-empty' }, h('strong', null, '尚未发现可用供应商'), '先在 DSH 供应商设置里配置模型连接，再刷新此面板。') : null,
     snapshot && catalog.length ? board : null,
+    snapshot && catalog.length ? headersCard : null,
     snapshot ? h('div', { className: 'pcs-layout pcs-layout-solo' },
       h('div', { className: 'pcs-dashboard' }, overview, session.selectedProviderId ? h(CacheInspector, { key: session.selectedProviderId, state: snapshot, providerId: session.selectedProviderId }) : null)) : null);
 }

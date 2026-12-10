@@ -1,12 +1,16 @@
 /** Shared contract. Host owns DSH wiring; core owns deterministic wire transformations. */
-export type ClientKind = 'none' | 'claude-code' | 'codex';
-export type WireProtocol = 'anthropic-messages' | 'openai-responses' | 'openai-chat-completions';
+export type ClientKind = 'none' | 'claude-code' | 'codex' | 'antigravity';
+export type WireProtocol = 'anthropic-messages' | 'openai-responses' | 'openai-chat-completions' | 'gemini-generate-content';
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 export interface ProfileOverrides {
   version?: string; runtimeVersion?: string; sdkVersion?: string; beta?: string[];
   identity?: string; instructions?: string; originator?: string;
   metadataFormat?: 'legacy' | 'json'; accountId?: string; deviceId?: string;
+  /** Antigravity wire tuning: UA segments and Gemini request knobs. */
+  os?: string; arch?: string; cl?: string;
+  thinking?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  projectId?: string; xClient?: string; aim?: string;
   extraHeaders?: Record<string, string>;
 }
 export interface ProviderRule {

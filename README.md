@@ -1,6 +1,6 @@
 # DSH 客户端模拟插件
 
-给 DeepSeek Harness（DSH）加一个左侧栏面板：按需添加要模拟的供应商（最多 5 个），每行单独选择要模拟的客户端（**Claude Code / Codex / None**），点保存即生效。之后在原对话框里用该供应商的模型发消息，插件会在出站请求上同时改写**请求头**和**请求体**指纹。
+给 DeepSeek Harness（DSH）加一个左侧栏面板：按需添加要模拟的供应商（最多 5 个），每行单独选择要模拟的客户端（**Claude Code / Codex / Antigravity / None**），点保存即生效。之后在原对话框里用该供应商的模型发消息，插件会在出站请求上同时改写**请求头**和**请求体**指纹。
 
 - **按需添加**：面板默认不列任何供应商；点「新增供应商」从 DSH 已配置的供应商中选择加入，用「移除」退出面板。新增、修改、移除都只改草稿，点保存才写入并生效。每个供应商独立配置，可同时为多个供应商启用不同客户端，互不影响。
 - **不改官方配置**：插件用自己的设置命名空间，不写 `llm-pi-ai` 等官方适配器的内部配置。
@@ -8,6 +8,20 @@
 - **保存即生效**：未保存的更改保留在当前面板；保存后用于后续请求，面板明确显示「未保存 / 已生效」。
 - **缓存统计**：按供应商、会话、模型 / 身份模板查看本次运行累计与最近 20 次 HTTP 尝试；显示 Token 总消耗、缓存命中、未命中、未知和命中率，并按次或按小时画柱状图；兼容三种协议的读缓存与写缓存用量，明确区分上游未报告、有效零命中、失败及取消。单栏卡片面板集中显示设置、运行概况与缓存指标。
 - **按供应商并发上限**：可为每个供应商设置同时在途的生成请求数（0 = 不限制，1–64），超出后可选「排队等待」或「直接拒绝」（拒绝时新请求立刻报错，并行子代理不会被创建）。面板实时显示 active / limit 与排队数。
+
+## 0.7.0 更新说明
+
+本次新增 **Antigravity 伪装**（Google Antigravity / agy CLI，Gemini generateContent 协议），并支持为每个供应商配置自定义请求头。
+
+**更新内容**
+
+- 新增客户端 **Antigravity**（`antigravity/cli/1.5.17`）：将 Anthropic Messages / OpenAI Responses / Chat Completions 请求转换为 Gemini `v1internal:streamGenerateContent` 形态——`User-Agent: antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`、请求体 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…`、`generationConfig` 与 `thinkingConfig` 按模型档位映射、模型别名路由（如 `gemini-3.5-flash` → `gemini-3-flash-agent` + 后缀），响应侧把 Gemini JSON/SSE 回译成原协议（含 thinking 块与工具调用）。
+- **自定义请求头**：面板新增「自定义请求头」卡片，按 `名称: 值` 每行一条填写，随选中供应商的伪装请求逐字带上（`accept`、`content-type`、`host` 等传输保留名与凭证类私有名会被拒绝，最多 64 项）。
+- 修复：伪装为 Antigravity 后监听面板偶发「服务状态格式有误」——面板协议白名单补上 `gemini-generate-content`。
+
+**验证结果**
+
+- TypeScript 检查通过，离线测试 **340/340** 通过（新增 Antigravity 转换、Gemini 用量与回译、自定义请求头用例）；`test:runtime` **10/10**。
 
 ## 0.6.0 更新说明
 
@@ -161,10 +175,10 @@
 
 ### 方式一：安装打包好的 tgz（推荐）
 
-准备 `dsh-mimic-0.6.0.tgz`（源码构建后位于 `release/`；历史版本安装包已下架，可用对应标签的源码自行构建），打开 DSH **插件 → 添加插件 → 安装现有插件**，包来源填 tgz 的**完整绝对路径**：
+准备 `dsh-mimic-0.7.0.tgz`（源码构建后位于 `release/`；历史版本安装包已下架，可用对应标签的源码自行构建），打开 DSH **插件 → 添加插件 → 安装现有插件**，包来源填 tgz 的**完整绝对路径**：
 
 ```text
-<下载目录>/dsh-mimic-0.6.0.tgz
+<下载目录>/dsh-mimic-0.7.0.tgz
 ```
 
 装好后到左侧栏点「客户端模拟」即可。若宿主提示需要重启，重启**正在使用的那个 DSH 实例**（另开一个服务器不会更新原有 GUI）。
@@ -184,7 +198,8 @@ pnpm run pack
 
 1. 在 DSH 原有「模型 / 供应商」设置里配置好供应商与模型。
 2. 打开左侧栏「客户端模拟」，面板默认不列出供应商；点「新增供应商」从 DSH 已配置的供应商中逐个加入（最多 5 个）。
-3. 在目标供应商所在行，把「模拟客户端」选为 `Claude Code`、`Codex` 或「原样请求」；可同时修改多行。
+3. 在目标供应商所在行，把「模拟客户端」选为 `Claude Code`、`Codex`、`Antigravity` 或「原样请求」；可同时修改多行。
+4. （可选）在「自定义请求头」卡片填写请求头（每行一个 `名称: 值`），随选中供应商的伪装请求逐字带上；有错误时输入框标红并提示原因。
 4. 在同一行填写「并发上限」（`0` = 不限制，范围 1–64）并选择超出时「排队」或「报错」，每个供应商独立生效。
 5. 点顶部「保存更改」或「保存全部」。顶部「当前模拟」显示所有启用中的供应商，右侧同步展示运行概况及缓存指标。
 
@@ -192,6 +207,7 @@ pnpm run pack
 
 - **Claude Code**：`User-Agent`（`claude-cli/<version> (external, cli)`）、`X-Stainless-*`、`Anthropic-Beta`、`X-App`、会话/请求标识；请求体 `system[0]` 计费归因块、`system[1]` 客户端标识、`cache_control` 断点、`metadata.user_id`（`user_<hex>_account_<uuid>_session_<uuid>`），以及结构性工具名映射。版本、Stainless runtime 版本、计费块 `cc_version` 必须同版本，任一漂移都会被网关识别。
 - **Codex**：`originator` / `User-Agent`（`codex_*`）、`session-id` / `thread-id` / `x-client-request-id` / `x-codex-beta-features` / `x-codex-window-id` 等头，以及 `instructions`（约 20K 字符的系统提示词，每次请求都带、可整体替换）。
+- **Antigravity**：`User-Agent`（`antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`）、Gemini `v1internal:streamGenerateContent` 端点与 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…` 外壳、模型别名路由与 `thinkingConfig` 档位映射；响应侧把 Gemini JSON/SSE 回译成原协议（thinking 块、工具调用、用量）。
 - **日期隐写擦除**：真实 Claude Code 在非官方 base URL 下会把日期信息以隐写方式嵌入 system prompt，作为「是否经过代理」的信标，插件会对这段日期载体做归一化。
 - **None / 未配置供应商**：不读也不改 body/headers，不转换协议，原始 `fetch` 参数保持逐字节一致。
 
@@ -203,7 +219,7 @@ pnpm run pack
 
 原适配器的响应解析仍按原协议进行，插件负责把服务端 JSON/SSE 回译成原协议：文本增量、工具参数分片、用量、停止原因、取消都保留。只在工具定义 / tool choice / 调用与返回等结构位置映射工具名，用户文本和工具结果里的同名字符串不会被全局替换。
 
-支持的原协议：Anthropic Messages、OpenAI Chat Completions、OpenAI Responses。只处理生成 POST 端点；模型发现、上传、OAuth 等外部 `fetch` 直接走原调用。没有无损表达的 hosted tools / 状态引用 / opaque reasoning 会在出站前返回结构化错误，而不是丢字段硬发。
+支持的原协议：Anthropic Messages、OpenAI Chat Completions、OpenAI Responses。伪装为 Antigravity 时目标协议为 Gemini generateContent（`gemini-generate-content`）。只处理生成 POST 端点；模型发现、上传、OAuth 等外部 `fetch` 直接走原调用。没有无损表达的 hosted tools / 状态引用 / opaque reasoning 会在出站前返回结构化错误，而不是丢字段硬发。
 
 ## 缓存统计与前缀诊断
 

@@ -138,7 +138,7 @@ test('public projection removes original connection configuration and persistent
   }
   assert.ok(!('identity' in output.config));
   assert.ok(!('baseUrl' in output.providers[0]));
-  assert.deepEqual(output.config.providers.a.overrides, { version: '2.1.0', identity: 'PUBLIC-CLIENT-IDENTITY', extraHeaders: { 'x-app': 'public' } });
+  assert.deepEqual(output.config.providers.a.overrides, { version: '2.1.0', identity: 'PUBLIC-CLIENT-IDENTITY', extraHeaders: { 'x-app': 'public', 'x-public': 'UNKNOWN-HEADER-VALUE' } });
 });
 test('visible rule overrides redact header credentials and hide private IDs', () => {
   assert.deepEqual(visibleOverrides({ accountId: 'hidden', deviceId: 'hidden', sdkVersion: '0.75.0',
@@ -214,13 +214,22 @@ test('extra headers match the exact case-insensitive host identity allow-list', 
   assert.deepEqual(parseOverrides(JSON.stringify({ extraHeaders: headers }), '')?.extraHeaders, headers);
   assert.deepEqual(visibleOverrides({ extraHeaders: headers }).extraHeaders, headers);
 });
-test('extra headers reject arbitrary HTTP fields and sensitive names inside wildcard families', () => {
-  for (const name of ['', 'host', 'accept', 'content-type', 'x-public', 'originator-extra', 'anthropic-sdk',
-    'anthropic-unknown', 'x-stainless-sdk1', 'x-codex-foo_bar', 'User-Agent ', 'User-Agent\nInjected',
-    'x-stainless-api-key', 'x-stainless-access-token', 'x-stainless-device-id', 'x-codex-account-id',
-    'x-codex-credential', 'x-codex-secret']) {
+test('extra headers accept arbitrary token fields verbatim and reject reserved, malformed or sensitive names', () => {
+  const publicNames = ['x-public', 'originator-extra', 'anthropic-sdk', 'anthropic-unknown', 'x-stainless-sdk1', 'x-codex-foo_bar'];
+  for (const name of publicNames) {
+    const headers = { [name]: 'PUBLIC-HEADER-VALUE' };
+    assert.deepEqual(parseOverrides(JSON.stringify({ extraHeaders: headers }), '')?.extraHeaders, headers);
+    assert.deepEqual(visibleOverrides({ extraHeaders: headers }).extraHeaders, headers);
+  }
+  for (const name of ['', 'host', 'accept', 'content-type', 'User-Agent ', 'User-Agent\nInjected']) {
     const headers = { [name]: 'PRIVATE-HEADER-VALUE' };
     assert.throws(() => parseOverrides(JSON.stringify({ extraHeaders: headers }), ''), DraftValidationError, name || '(empty)');
+    assert.deepEqual(visibleOverrides({ extraHeaders: headers }), {});
+  }
+  for (const name of ['x-stainless-api-key', 'x-stainless-access-token', 'x-stainless-device-id', 'x-codex-account-id',
+    'x-codex-credential', 'x-codex-secret']) {
+    const headers = { [name]: 'PRIVATE-HEADER-VALUE' };
+    assert.throws(() => parseOverrides(JSON.stringify({ extraHeaders: headers }), ''), DraftValidationError, name);
     assert.deepEqual(visibleOverrides({ extraHeaders: headers }), {});
   }
 });
@@ -524,4 +533,31 @@ test('concurrency reject mode round-trips through the draft', () => {
   assert.equal(isDraftDirty({ baseline: base, form: { ...base, concurrencyMode: 'reject' } }), true);
   assert.equal(ruleToDraft({ client: 'codex', profile: profiles[1].id, concurrency: 3, concurrencyMode: 'reject' }, profiles).concurrencyMode, 'reject');
   assert.equal(ruleToDraft({ client: 'codex', profile: profiles[1].id, concurrency: 3 }, profiles).concurrencyMode, 'queue');
+});
+
+test('custom headers edit as Name: Value lines and land in extraHeaders', () => {
+  const baseline = claudeDraft();
+  assert.equal(baseline.headersText, '');
+  const form = { ...baseline, headersText: '# note\nx-client-trace: on\n\nX-Request-Source:desktop' };
+  assert.equal(isDraftDirty({ baseline, form }), true);
+  assert.deepEqual(draftToRule(form, profiles).overrides, { extraHeaders: { 'x-client-trace': 'on', 'X-Request-Source': 'desktop' } });
+  // Spacing around the colon never counts as an edit.
+  assert.equal(isDraftDirty({ baseline: { ...baseline, headersText: 'x-a: 1' }, form: { ...baseline, headersText: 'x-a:1' } }), false);
+  const round = ruleToDraft({ client: 'claude-code', profile: profiles[0].id, overrides: { extraHeaders: { 'x-b': '2', 'x-a': '1' } } }, profiles);
+  assert.equal(round.headersText, 'x-a: 1\nx-b: 2');
+  assert.equal(round.overridesText, '{}');
+});
+
+test('custom headers reject reserved, credential, malformed and duplicate names', () => {
+  const baseline = claudeDraft();
+  const at = (headersText: string) => draftToRule({ ...baseline, headersText }, profiles);
+  assert.throws(() => at('host: example.com'), DraftValidationError);
+  assert.throws(() => at('authorization: Bearer x'), DraftValidationError);
+  assert.throws(() => at('x-api-key: x'), DraftValidationError);
+  assert.throws(() => at('no-colon-line'), DraftValidationError);
+  assert.throws(() => at('x-a: 1\nX-A: 2'), DraftValidationError);
+  assert.throws(() => at(': value'), DraftValidationError);
+  assert.throws(() => at('x-a:   '), DraftValidationError);
+  assert.throws(() => draftToRule({ ...baseline, headersText: 'x-a: 1', overridesText: '{"extraHeaders":{"x-b":"2"}}' }, profiles), DraftValidationError);
+  assert.deepEqual(at('x-a: 1\nx-b: 2').overrides, { extraHeaders: { 'x-a': '1', 'x-b': '2' } });
 });
