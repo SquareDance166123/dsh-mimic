@@ -124,7 +124,7 @@
 ### 3.4 体层结构（`src/core/gemini.ts` `toGemini()`，`:250-287`）
 
 1. 请求外壳：`{project, model, requestType:'agent', userAgent:'antigravity', requestId:'agent/<uuid>/<ts>/<session>/<step>', request:{contents,generationConfig,…}}`（`:279-286`）
-2. `request.generationConfig`：`temperature`（透传）、`maxOutputTokens`（`maxOutputTokensFor`，`:23-34`）、`thinkingConfig`（`thinkingConfigFor`，`:36-51`）
+2. `request.generationConfig`：`temperature`（透传）、`maxOutputTokens`（`profile.maxOutputTokens ?? body.max_*`，再用 `maxOutputTokensFor()` 钳制，`:23-34`）、`thinkingConfig`（`thinkingConfigFor`，`:36-51`）
 3. `request.labels`：`{last_step_index, request_id, trajectory_id, used_claude, used_non_gemini_model}`（`:274`）
 4. `systemInstruction` 仅在有 system 文本时设：`{role:'user', parts:[{text}]}`（`:276`）
 
@@ -136,11 +136,12 @@ Antigravity 原生只走 Cloud Code 的 `/v1internal:streamGenerateContent`，�
 | --- | --- | --- |
 | `format` | `cloudcode` | `cloudcode` 用 `ANTIGRAVITY_PATHS.cloudcode`（`/v1internal:streamGenerateContent?alt=sse`）+ Cloud Code 外壳；`gemini` 用 `/v1beta/models/{model}:streamGenerateContent?alt=sse` + 纯 Gemini 体 |
 | `path` | 空 | 显式覆盖路径，支持 `{model}` 占位符（替换为 `requestModelId()` 的结果）与绝对 `http(s)://` URL（打非标准中转路径） |
+| `maxOutputTokens` | 空（用模型家族上限） | 单次输出预算（1–262144）；写入 `generationConfig.maxOutputTokens`，并钳制到 `maxOutputTokensFor()` 的家族上限——DSH 供应商的 `maxTokens: 128000` 不会原样透传 |
 
 - 路径拼装在 `src/core/transform.ts:223-226`：`profile.path.replace(/\{model\}/g, encodeURIComponent(wireModel))`，绝对 URL 直接用，否则 `srcUrl.origin + path`；`wireModel` 取源请求 `body.model`（缺省回落到 `identity.modelId`）再经 `requestModelId()` 路由。
 - `format:'gemini'` 时 `toGemini()` 提前返回 `{contents, generationConfig, tools?, toolConfig?, systemInstruction?}`，不写 `project/model/requestType/userAgent/requestId/request/labels/sessionId`——Gemini 原生 API 会拒绝未知字段。
 - 头层不变：UA 仍是 `antigravity/cli/1.5.17 (…; cl=982146307; auth_method=consumer)`，中转侧看到的客户端指纹依然是 Antigravity，只是端点面不同。
-- 校验三处同步：`src/host/config.ts`（`INVALID_OVERRIDES`）、`src/core/overrides.ts`（`ANTI` 集合 + `format`/`path` 逐键校验）、`src/client/model.ts`（`parseOverrides` 白名单 `path`/`format`）。
+- 校验三处同步：`src/host/config.ts`（`INVALID_OVERRIDES`）、`src/core/overrides.ts`（`ANTI` 集合 + `format`/`path`/`maxOutputTokens` 逐键校验）、`src/client/model.ts`（`parseOverrides` 白名单 `path`/`format`/`maxOutputTokens`）。
 
 ---
 

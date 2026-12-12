@@ -350,7 +350,10 @@ export function toGemini(body, source, profile, session, request) {
         gc.temperature = body.temperature;
     const max = maxOutputTokensFor(model);
     const requestedMax = typeof body.max_output_tokens === 'number' ? body.max_output_tokens : typeof body.max_tokens === 'number' ? body.max_tokens : typeof body.max_completion_tokens === 'number' ? body.max_completion_tokens : undefined;
-    gc.maxOutputTokens = maxOutputTokensFor(model, requestedMax ?? max);
+    // DSH forwards its provider-level maxTokens, which is often far above the runtime cap; quota-metered
+    // relays reject or pre-charge the oversized budget, so clamp whatever the caller asked for.
+    const budget = profile.maxOutputTokens ?? requestedMax;
+    gc.maxOutputTokens = budget === undefined ? max : Math.min(Math.max(1, Math.trunc(budget)), max);
     const tc = thinkingConfigFor(model, effort);
     if (tc !== undefined)
         gc.thinkingConfig = tc;

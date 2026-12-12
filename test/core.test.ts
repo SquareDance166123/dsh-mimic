@@ -353,3 +353,13 @@ test('Antigravity gemini format targets /v1beta with a plain generateContent bod
  const cloudcode=transformRequest(wire({model:'gemini-4-carbon',messages:[{role:'user',content:'hi'}]},'anthropic-messages'),ctx('anthropic-messages','antigravity'));
  assert.equal(cloudcode.url,'https://gateway.example/v1internal:streamGenerateContent?alt=sse');assert.equal(obj(cloudcode.body).requestType,'agent');
 });
+
+test('Antigravity clamps output budgets to the runtime family cap',()=>{
+ const mk=(extra:JsonObject):JsonObject=>({model:'gemini-4-carbon',messages:[{role:'user',content:'hi'}],...extra});
+ const capped=transformRequest(wire(mk({max_tokens:128000}),'anthropic-messages'),ctx('anthropic-messages','antigravity',{format:'gemini'}));
+ assert.equal(obj(obj(capped.body).generationConfig).maxOutputTokens,65536);
+ const tuned=transformRequest(wire(mk({max_tokens:128000}),'anthropic-messages'),ctx('anthropic-messages','antigravity',{format:'gemini',maxOutputTokens:8192}));
+ assert.equal(obj(obj(tuned.body).generationConfig).maxOutputTokens,8192);
+ const small=transformRequest(wire(mk({max_tokens:4096}),'anthropic-messages'),ctx('anthropic-messages','antigravity',{format:'gemini'}));
+ assert.equal(obj(obj(small.body).generationConfig).maxOutputTokens,4096);
+});

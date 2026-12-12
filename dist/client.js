@@ -1068,11 +1068,18 @@ function ProviderClientPanel({ api: providedApi } = {}) {
     })();
     const headersCard = selectedProvider && selectedDraft && snapshot
         ? h('article', { className: 'pcs-card pcs-headers-card', 'aria-labelledby': fieldId + '-headers' }, h('div', { className: 'pcs-card-head' }, h('div', null, h('div', { className: 'pcs-card-kicker' }, 'CUSTOM HEADERS'), h('h3', { id: fieldId + '-headers' }, '自定义请求头'), h('p', { className: 'pcs-card-sub' }, '按「名称 / 值」逐行填写，随 ' + clientLabel(selectedDraft.form.client) + ' 伪装请求一起发送。')), h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)), h('div', { className: 'pcs-card-body pcs-headers-body' }, selectedDraft.form.client === 'antigravity'
-            ? h('label', { className: 'pcs-format-field' }, h('span', { className: 'pcs-format-label' }, '接口形态'), h('select', { className: 'pcs-control pcs-format-select', value: (0, model_js_1.draftFormat)(selectedDraft.form), disabled: blocked,
+            ? h('div', { className: 'pcs-format-row' }, h('label', { className: 'pcs-format-field' }, h('span', { className: 'pcs-format-label' }, '接口形态'), h('select', { className: 'pcs-control pcs-format-select', value: (0, model_js_1.draftFormat)(selectedDraft.form), disabled: blocked,
                 'aria-label': selectedProvider.label + ' 的 antigravity 接口形态',
                 onChange: (event) => {
                     patchFor(selectedProvider.id, (0, model_js_1.setDraftFormat)(selectedDraft.form, event.currentTarget.value === 'gemini' ? 'gemini' : 'cloudcode'));
-                } }, h('option', { value: 'cloudcode' }, 'Cloud Code · /v1internal（原生 Antigravity）'), h('option', { value: 'gemini' }, 'Gemini 原生 · /v1beta（第三方中转）')), h('span', { className: 'pcs-format-hint' }, '中转站只提供 Gemini 原生接口时选第二项。'))
+                } }, h('option', { value: 'cloudcode' }, 'Cloud Code · /v1internal（原生 Antigravity）'), h('option', { value: 'gemini' }, 'Gemini 原生 · /v1beta（第三方中转）')), h('span', { className: 'pcs-format-hint' }, '中转站只提供 Gemini 原生接口时选第二项。')), h('label', { className: 'pcs-format-field pcs-budget-field' }, h('span', { className: 'pcs-format-label' }, '输出预算'), h('input', { className: 'pcs-control pcs-budget-input', type: 'number', min: 1, max: 262144, step: 1,
+                value: (0, model_js_1.draftMaxOutputTokens)(selectedDraft.form) ?? '', placeholder: '默认（模型上限）', disabled: blocked,
+                'aria-label': selectedProvider.label + ' 的单次输出 token 预算',
+                onChange: (event) => {
+                    const raw = event.currentTarget.value.trim();
+                    const parsed = raw ? Number(raw) : undefined;
+                    patchFor(selectedProvider.id, (0, model_js_1.setDraftMaxOutputTokens)(selectedDraft.form, parsed !== undefined && Number.isFinite(parsed) ? Math.trunc(parsed) : undefined));
+                } }), h('span', { className: 'pcs-format-hint' }, '留空按模型上限；配额紧张时填 8192 / 16384。')))
             : null, h('div', { className: 'pcs-header-list' }, h('div', { className: 'pcs-header-columns', 'aria-hidden': true }, h('span', null, '请求头'), h('span', null, '值'), h('span', null, '')), headerRows.length
             ? headerRows.map((row, index) => h('div', { className: 'pcs-header-row', key: 'custom-header-' + index }, h('input', {
                 className: 'pcs-control pcs-header-name' + (headerProblem ? ' is-invalid' : ''),
@@ -1146,6 +1153,8 @@ exports.headerRowsFrom = headerRowsFrom;
 exports.parseHeaderRows = parseHeaderRows;
 exports.draftFormat = draftFormat;
 exports.setDraftFormat = setDraftFormat;
+exports.draftMaxOutputTokens = draftMaxOutputTokens;
+exports.setDraftMaxOutputTokens = setDraftMaxOutputTokens;
 exports.isDraftDirty = isDraftDirty;
 exports.parseOverrides = parseOverrides;
 exports.parseConcurrency = parseConcurrency;
@@ -1176,7 +1185,7 @@ const types_js_1 = require("../types.js");
 const cache_model_js_1 = require("./cache-model.js");
 exports.EDITABLE_OVERRIDE_KEYS = [
     'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-    'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format',
+    'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens',
 ];
 const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'];
 const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'];
@@ -1378,6 +1387,34 @@ function setDraftFormat(draft, format) {
         next.format = format;
     return { ...draft, overridesText: JSON.stringify(next, null, 2) };
 }
+/** Output budget typed in the panel; stored inside the advanced overrides JSON. */
+function draftMaxOutputTokens(draft) {
+    try {
+        const parsed = JSON.parse(draft.overridesText || '{}');
+        const value = isObject(parsed) ? parsed.maxOutputTokens : undefined;
+        return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+function setDraftMaxOutputTokens(draft, value) {
+    let parsed;
+    try {
+        parsed = JSON.parse(draft.overridesText || '{}');
+    }
+    catch {
+        return draft;
+    }
+    if (!isObject(parsed))
+        return draft;
+    const next = { ...parsed };
+    if (value === undefined || !Number.isInteger(value) || value < 1)
+        delete next.maxOutputTokens;
+    else
+        next.maxOutputTokens = value;
+    return { ...draft, overridesText: JSON.stringify(next, null, 2) };
+}
 function headerKey(rows) {
     try {
         const parsed = parseHeaderRows(rows);
@@ -1461,6 +1498,12 @@ function parseOverrides(text, instructions) {
         if (input.format !== 'cloudcode' && input.format !== 'gemini')
             throw new DraftValidationError('format（接口形态）应为 cloudcode 或 gemini。');
         result.format = input.format;
+    }
+    if (input.maxOutputTokens !== undefined) {
+        if (typeof input.maxOutputTokens !== 'number' || !Number.isInteger(input.maxOutputTokens) || input.maxOutputTokens < 1 || input.maxOutputTokens > 262144) {
+            throw new DraftValidationError('maxOutputTokens（输出预算）应为 1 到 262144 之间的整数。');
+        }
+        result.maxOutputTokens = input.maxOutputTokens;
     }
     if (input.thinking !== undefined) {
         if (typeof input.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(input.thinking))
@@ -2152,6 +2195,9 @@ exports.PANEL_CSS = String.raw `
 .pcs-root .pcs-header-name.is-invalid { border-color: #d9534f; }
 .pcs-root .pcs-header-remove { min-width: 34px; padding: 5px 0; color: var(--pcs-muted); }
 .pcs-root .pcs-header-remove:hover:not(:disabled) { color: #d9534f; }
+.pcs-root .pcs-format-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+.pcs-root .pcs-budget-field { flex: 0 1 190px; }
+.pcs-root .pcs-budget-input { min-width: 0; }
 .pcs-root .pcs-format-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--pcs-line); border-radius: 10px; background: var(--pcs-surface-2); }
 .pcs-root .pcs-format-label { font-size: 11px; letter-spacing: .04em; color: var(--pcs-muted); text-transform: uppercase; }
 .pcs-root .pcs-format-select { flex: 1 1 260px; min-width: 0; }

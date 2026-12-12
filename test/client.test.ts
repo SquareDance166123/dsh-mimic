@@ -9,7 +9,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest, panelProviders,
   removeProviderFromPanel, buildSaveRequest, buildSaveRequestFor,
   configuredProviders, createPanelApi, defaultProfileId, dirtyProviderIds, DraftValidationError, draftProblem,
-  draftFormat, setDraftFormat, draftToRule, emptyEditorSession, isDraftDirty, isRevisionConflict, markRevisionConflict,
+  draftFormat, setDraftFormat, draftMaxOutputTokens, setDraftMaxOutputTokens, draftToRule, emptyEditorSession, isDraftDirty, isRevisionConflict, markRevisionConflict,
   PanelRpcError, parseModelIds, parseOverrides, profilesForClient, projectPanelState,
   reconcileState, redactListenerEntry, redactText, redactUrl, redactValue, restoreSelectedDraft,
   ruleToDraft, selectProvider, setDraftClient, simulatingRules, trackedProviders, updateDraft, visibleOverrides,
@@ -578,5 +578,12 @@ test('antigravity surface selector round-trips through the advanced overrides JS
   assert.deepEqual(parsed, { format: 'gemini', path: '/v1beta/models/{model}:streamGenerateContent?alt=sse' });
   assert.throws(() => parseOverrides('{"format":"rest"}', ''), DraftValidationError);
   assert.throws(() => parseOverrides('{"path":"v1beta"}', ''), DraftValidationError);
+  assert.equal(draftMaxOutputTokens(gemini), undefined);
+  const tuned = setDraftMaxOutputTokens(gemini, 8192);
+  assert.equal(draftMaxOutputTokens(tuned), 8192);
+  assert.deepEqual(JSON.parse(tuned.overridesText), { format: 'gemini', maxOutputTokens: 8192 });
+  assert.deepEqual(JSON.parse(setDraftMaxOutputTokens(tuned, undefined).overridesText), { format: 'gemini' });
+  assert.deepEqual(parseOverrides('{"maxOutputTokens":8192}', ''), { maxOutputTokens: 8192 });
+  assert.throws(() => parseOverrides('{"maxOutputTokens":0}', ''), DraftValidationError);
   assert.equal(isDraftDirty({ baseline: base, form: gemini }), true);
 });

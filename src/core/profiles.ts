@@ -35,7 +35,7 @@ export interface CodexProfile extends CommonProfile {
 export interface AntigravityProfile extends CommonProfile {
   client: 'antigravity';
   os: string; arch: string; cl: string; authMethod: string;
-  endpoint: string; path: string; format: 'cloudcode' | 'gemini';
+  endpoint: string; path: string; format: 'cloudcode' | 'gemini'; maxOutputTokens?: number;
   thinking: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
   projectId: string; xClient: string; aim: string;
 }
@@ -173,6 +173,7 @@ export function resolveProfile(rule: ProviderRule): ClientProfile {
   if (base.client==='codex') return {...base,...common,client:'codex',originator:o.originator??base.originator,instructions:o.instructions??base.instructions};
   return {...base,...common,client:'antigravity',os:o.os??base.os,arch:o.arch??base.arch,cl:o.cl??base.cl,
     path:o.path??(o.format==='gemini'?ANTIGRAVITY_PATHS.gemini:base.path),format:o.format??base.format,
+    maxOutputTokens:o.maxOutputTokens??base.maxOutputTokens,
     thinking:o.thinking??base.thinking,projectId:o.projectId??base.projectId,
     xClient:o.xClient??base.xClient,aim:o.aim??base.aim};
 }

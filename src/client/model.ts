@@ -47,7 +47,7 @@ export type FetchLike = (path: string, options: RequestInit) => Promise<Pick<Res
 
 export const EDITABLE_OVERRIDE_KEYS = [
   'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-  'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format',
+  'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens',
 ] as const;
 const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
 const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'] as const;
@@ -211,6 +211,23 @@ export function setDraftFormat(draft: RuleDraft, format: 'cloudcode' | 'gemini')
   if (format === 'cloudcode') delete next.format; else next.format = format;
   return { ...draft, overridesText: JSON.stringify(next, null, 2) };
 }
+/** Output budget typed in the panel; stored inside the advanced overrides JSON. */
+export function draftMaxOutputTokens(draft: RuleDraft): number | undefined {
+  try {
+    const parsed = JSON.parse(draft.overridesText || '{}');
+    const value = isObject(parsed) ? parsed.maxOutputTokens : undefined;
+    return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+  } catch { return undefined; }
+}
+export function setDraftMaxOutputTokens(draft: RuleDraft, value: number | undefined): RuleDraft {
+  let parsed: unknown;
+  try { parsed = JSON.parse(draft.overridesText || '{}'); } catch { return draft; }
+  if (!isObject(parsed)) return draft;
+  const next: Record<string, unknown> = { ...parsed };
+  if (value === undefined || !Number.isInteger(value) || value < 1) delete next.maxOutputTokens;
+  else next.maxOutputTokens = value;
+  return { ...draft, overridesText: JSON.stringify(next, null, 2) };
+}
 function headerKey(rows: HeaderRow[]): unknown {
   try {
     const parsed = parseHeaderRows(rows);
@@ -277,6 +294,12 @@ export function parseOverrides(text: string, instructions: string): ProfileOverr
   if (input.format !== undefined) {
     if (input.format !== 'cloudcode' && input.format !== 'gemini') throw new DraftValidationError('format（接口形态）应为 cloudcode 或 gemini。');
     result.format = input.format;
+  }
+  if (input.maxOutputTokens !== undefined) {
+    if (typeof input.maxOutputTokens !== 'number' || !Number.isInteger(input.maxOutputTokens) || input.maxOutputTokens < 1 || input.maxOutputTokens > 262144) {
+      throw new DraftValidationError('maxOutputTokens（输出预算）应为 1 到 262144 之间的整数。');
+    }
+    result.maxOutputTokens = input.maxOutputTokens;
   }
   if (input.thinking !== undefined) {
     if (typeof input.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(input.thinking)) throw new DraftValidationError('thinking 应为 off/minimal/low/medium/high/xhigh。');

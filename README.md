@@ -18,12 +18,13 @@
 - 新增客户端 **Antigravity**（`antigravity/cli/1.5.17`）：将 Anthropic Messages / OpenAI Responses / Chat Completions 请求转换为 Gemini `v1internal:streamGenerateContent` 形态——`User-Agent: antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`、请求体 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…`、`generationConfig` 与 `thinkingConfig` 按模型档位映射、模型别名路由（如 `gemini-3.5-flash` → `gemini-3-flash-agent` + 后缀），响应侧把 Gemini JSON/SSE 回译成原协议（含 thinking 块与工具调用）。
 - **自定义请求头**：面板新增「自定义请求头」卡片，按行填写（左列名称、右列值，末尾「+ 添加请求头」增行、✕ 删行），随选中供应商的伪装请求逐字带上（`accept`、`content-type`、`host` 等传输保留名与凭证类私有名会被拒绝，最多 64 项）。
 - **接口形态**：伪装为 Antigravity 时卡片顶部多一个「接口形态」选择——`Cloud Code · /v1internal`（原生 Antigravity 指纹，默认）或 `Gemini 原生 · /v1beta/models/{model}:streamGenerateContent`（第三方中转只提供 Gemini 原生接口时选它；请求体同时退化为纯 `contents/generationConfig`，去掉 Cloud Code 外壳）。
+- **输出预算**：同处可填单次输出 token 预算（1–262144，留空用模型上限），写入 `generationConfig.maxOutputTokens`；DSH 供应商侧的 `maxTokens` 会按模型家族上限钳制，避免把 128000 这类超大额度原样发给按额度预扣的网关（常见表现是 `429 Resource has been exhausted`）。
 - 修复：伪装为 Antigravity 后监听面板偶发「服务状态格式有误」——面板协议白名单补上 `gemini-generate-content`。
 - 修复：第三方中转（如 new-api 系网关）没有 Cloud Code 的 `/v1internal` 面，伪装 Antigravity 时报 `404 no body`——新增上面的「接口形态」开关后可直接切到 Gemini 原生端点。
 
 **验证结果**
 
-- TypeScript 检查通过，离线测试 **342/342** 通过（新增 Antigravity 转换、接口形态切换、Gemini 用量与回译、自定义请求头用例）；`test:runtime` **10/10**。
+- TypeScript 检查通过，离线测试 **343/343** 通过（新增 Antigravity 转换、接口形态切换、Gemini 用量与回译、自定义请求头用例）；`test:runtime` **10/10**。
 
 ## 0.6.0 更新说明
 

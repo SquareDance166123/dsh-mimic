@@ -109,6 +109,8 @@ test('rule validation rejects identity header credential suffixes and permits le
   assert.equal(validateRule({ client: 'antigravity', overrides: { path: '/v1beta/models/{model}:streamGenerateContent?alt=sse' } }).overrides?.path, '/v1beta/models/{model}:streamGenerateContent?alt=sse');
   assert.throws(() => validateRule({ client: 'antigravity', overrides: { format: 'rest' } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_OVERRIDES');
   assert.throws(() => validateRule({ client: 'antigravity', overrides: { path: 'v1beta/models' } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_OVERRIDES');
+  assert.equal(validateRule({ client: 'antigravity', overrides: { maxOutputTokens: 8192 } }).overrides?.maxOutputTokens, 8192);
+  for (const bad of [0, 1.5, 300000, '8192'] as unknown[]) assert.throws(() => validateRule({ client: 'antigravity', overrides: { maxOutputTokens: bad as number } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_OVERRIDES');
 });
 test('discovery uses configured provider ids, masks URL queries, deduplicates models, and tolerates failed catalogue', async () => {
   const { settings } = setup(); const providers = await discoverProviders(llm, settings);

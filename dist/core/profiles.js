@@ -142,6 +142,7 @@ export function resolveProfile(rule) {
         return { ...base, ...common, client: 'codex', originator: o.originator ?? base.originator, instructions: o.instructions ?? base.instructions };
     return { ...base, ...common, client: 'antigravity', os: o.os ?? base.os, arch: o.arch ?? base.arch, cl: o.cl ?? base.cl,
         path: o.path ?? (o.format === 'gemini' ? ANTIGRAVITY_PATHS.gemini : base.path), format: o.format ?? base.format,
+        maxOutputTokens: o.maxOutputTokens ?? base.maxOutputTokens,
         thinking: o.thinking ?? base.thinking, projectId: o.projectId ?? base.projectId,
         xClient: o.xClient ?? base.xClient, aim: o.aim ?? base.aim };
 }

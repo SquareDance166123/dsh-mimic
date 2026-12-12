@@ -13,6 +13,8 @@ export interface ProfileOverrides {
   projectId?: string; xClient?: string; aim?: string;
   /** Antigravity target surface: cloudcode (/v1internal) or gemini (/v1beta models/{model}). */
   path?: string; format?: 'cloudcode' | 'gemini';
+  /** Per-request output budget; clamped to the runtime family cap before it reaches the wire. */
+  maxOutputTokens?: number;
   extraHeaders?: Record<string, string>;
 }
 export interface ProviderRule {

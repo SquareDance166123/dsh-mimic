@@ -93,6 +93,12 @@ export function validateRule(value) {
                 throw new RpcError('INVALID_OVERRIDES', 'format 应为 cloudcode 或 gemini。');
             overrides.format = value.overrides.format;
         }
+        if (value.overrides.maxOutputTokens !== undefined) {
+            const budget = value.overrides.maxOutputTokens;
+            if (typeof budget !== 'number' || !Number.isInteger(budget) || budget < 1 || budget > 262144)
+                throw new RpcError('INVALID_OVERRIDES', 'maxOutputTokens 应为 1 到 262144 之间的整数。');
+            overrides.maxOutputTokens = budget;
+        }
         if (value.overrides.thinking !== undefined) {
             if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(String(value.overrides.thinking)))
                 throw new RpcError('INVALID_OVERRIDES', 'thinking 应为 off/minimal/low/medium/high/xhigh。');

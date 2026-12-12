@@ -5,7 +5,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest,
   configuredProviders, createPanelApi, dirtyProviderIds, emptyEditorSession, isDraftDirty,
   isRevisionConflict, markRevisionConflict, panelProviders, reconcileState, redactText,
-  draftFormat, parseHeaderRows, removeProviderFromPanel, selectProvider, setDraftClient, setDraftFormat, simulatingRules, updateDraft,
+  draftFormat, draftMaxOutputTokens, parseHeaderRows, removeProviderFromPanel, selectProvider, setDraftClient, setDraftFormat, setDraftMaxOutputTokens, simulatingRules, updateDraft,
 } from './model.js';
 import type { PanelApi, PanelApiRequest, RuleDraft } from './model.js';
 import { PANEL_TITLE, registerClientUi, SLOT_SERVICE_ID } from './slots.js';
@@ -293,16 +293,29 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
         h('span', { className: 'pcs-count', title: '当前选中的供应商' }, selectedProvider.label)),
       h('div', { className: 'pcs-card-body pcs-headers-body' },
         selectedDraft.form.client === 'antigravity'
-          ? h('label', { className: 'pcs-format-field' },
-            h('span', { className: 'pcs-format-label' }, '接口形态'),
-            h('select', { className: 'pcs-control pcs-format-select', value: draftFormat(selectedDraft.form), disabled: blocked,
-              'aria-label': selectedProvider.label + ' 的 antigravity 接口形态',
-              onChange: (event: { currentTarget: { value: string } }) => {
-                patchFor(selectedProvider.id, setDraftFormat(selectedDraft.form, event.currentTarget.value === 'gemini' ? 'gemini' : 'cloudcode'));
-              } },
-            h('option', { value: 'cloudcode' }, 'Cloud Code · /v1internal（原生 Antigravity）'),
-            h('option', { value: 'gemini' }, 'Gemini 原生 · /v1beta（第三方中转）')),
-            h('span', { className: 'pcs-format-hint' }, '中转站只提供 Gemini 原生接口时选第二项。'))
+          ? h('div', { className: 'pcs-format-row' },
+            h('label', { className: 'pcs-format-field' },
+              h('span', { className: 'pcs-format-label' }, '接口形态'),
+              h('select', { className: 'pcs-control pcs-format-select', value: draftFormat(selectedDraft.form), disabled: blocked,
+                'aria-label': selectedProvider.label + ' 的 antigravity 接口形态',
+                onChange: (event: { currentTarget: { value: string } }) => {
+                  patchFor(selectedProvider.id, setDraftFormat(selectedDraft.form, event.currentTarget.value === 'gemini' ? 'gemini' : 'cloudcode'));
+                } },
+              h('option', { value: 'cloudcode' }, 'Cloud Code · /v1internal（原生 Antigravity）'),
+              h('option', { value: 'gemini' }, 'Gemini 原生 · /v1beta（第三方中转）')),
+              h('span', { className: 'pcs-format-hint' }, '中转站只提供 Gemini 原生接口时选第二项。')),
+            h('label', { className: 'pcs-format-field pcs-budget-field' },
+              h('span', { className: 'pcs-format-label' }, '输出预算'),
+              h('input', { className: 'pcs-control pcs-budget-input', type: 'number', min: 1, max: 262144, step: 1,
+                value: draftMaxOutputTokens(selectedDraft.form) ?? '', placeholder: '默认（模型上限）', disabled: blocked,
+                'aria-label': selectedProvider.label + ' 的单次输出 token 预算',
+                onChange: (event: { currentTarget: { value: string } }) => {
+                  const raw = event.currentTarget.value.trim();
+                  const parsed = raw ? Number(raw) : undefined;
+                  patchFor(selectedProvider.id, setDraftMaxOutputTokens(selectedDraft.form, parsed !== undefined && Number.isFinite(parsed) ? Math.trunc(parsed) : undefined));
+                } }),
+              h('span', { className: 'pcs-format-hint' }, '留空按模型上限；配额紧张时填 8192 / 16384。'))
+          )
           : null,
         h('div', { className: 'pcs-header-list' },
           h('div', { className: 'pcs-header-columns', 'aria-hidden': true },

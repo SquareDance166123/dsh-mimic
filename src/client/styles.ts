@@ -202,6 +202,9 @@ export const PANEL_CSS = String.raw`
 .pcs-root .pcs-header-name.is-invalid { border-color: #d9534f; }
 .pcs-root .pcs-header-remove { min-width: 34px; padding: 5px 0; color: var(--pcs-muted); }
 .pcs-root .pcs-header-remove:hover:not(:disabled) { color: #d9534f; }
+.pcs-root .pcs-format-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+.pcs-root .pcs-budget-field { flex: 0 1 190px; }
+.pcs-root .pcs-budget-input { min-width: 0; }
 .pcs-root .pcs-format-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--pcs-line); border-radius: 10px; background: var(--pcs-surface-2); }
 .pcs-root .pcs-format-label { font-size: 11px; letter-spacing: .04em; color: var(--pcs-muted); text-transform: uppercase; }
 .pcs-root .pcs-format-select { flex: 1 1 260px; min-width: 0; }
