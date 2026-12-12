@@ -138,7 +138,7 @@ const ANTIGRAVITY: AntigravityProfile = {
     sources:[
       'https://registry.npmjs.org/pi-antigravity/0.16.0',
       'https://registry.npmjs.org/opencode-antigravity-auth/2.1.2',
-      '%LOCALAPPDATA%/Local/agy/bin/agy.exe',
+      '%LOCALAPPDATA%/agy/bin/agy.exe (local agy.exe 1.5.17 strings)',
     ],
   },
 };

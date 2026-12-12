@@ -27,3 +27,6 @@ Thumbs.db
 *.key
 *.p12
 *.pfx
+
+# Build artifacts
+*.tgz
