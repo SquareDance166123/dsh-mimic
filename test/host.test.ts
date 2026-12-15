@@ -90,6 +90,11 @@ test('actual SettingsConflictError during commit is translated to revision confl
   await assert.rejects(store.saveProvider('a', { client: 'codex' }, 0), (e: unknown) => e instanceof RpcError && e.code === 'REVISION_CONFLICT' && e.status === 409);
   assert.equal(settings.writes.length, 0); assert.deepEqual(store.snapshot().providers.b, { client: 'none' });
 });
+test('host write failures surface their real message instead of a generic host error', async () => {
+  const { store, settings } = setup(); settings.beforeWrite = () => { throw new Error('boom: profile patch write rejected'); };
+  await assert.rejects(store.saveProvider('a', { client: 'codex' }, 0), (e: unknown) => e instanceof RpcError && e.code === 'HOST_SAVE_FAILED' && e.status === 500 && /profile patch write rejected/.test(e.message));
+  assert.equal(settings.writes.length, 0);
+});
 test('readonly settings and missing namespace produce actionable errors without native writes', async () => {
   const { store, settings } = setup(); settings.writable = false;
   await assert.rejects(store.saveProvider('a', { client: 'none' }, 0), (e: unknown) => e instanceof RpcError && e.code === 'READ_ONLY');

@@ -209,7 +209,11 @@ export class ConfigStore {
             catch (error) {
                 if (object(error) && (error.name === 'SettingsConflictError' || error.code === 'REVISION_CONFLICT'))
                     throw new RpcError('REVISION_CONFLICT', '配置已更新，请刷新后保存；当前草稿仍保留。', 409);
-                throw error;
+                // 宿主写入失败时透传真实原因，避免面板只显示通用的「宿主操作未完成」；
+                // 同时刷新本地副本，保证下一次保存基于最新文档修订号。
+                this.refresh();
+                const hostMessage = object(error) && typeof error.message === 'string' && error.message.length ? String(error.message) : '宿主保存配置失败，请刷新后重试。';
+                throw new RpcError('HOST_SAVE_FAILED', hostMessage, 500);
             }
             if (object(receipt) && (receipt.ok === false || ['error', 'rejected', 'conflict'].includes(String(receipt.status))))
                 throw new RpcError('REVISION_CONFLICT', '配置已更新，请刷新后保存。', 409);
