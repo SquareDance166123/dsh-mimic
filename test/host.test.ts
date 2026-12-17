@@ -187,6 +187,8 @@ test('protocol routing recognizes only generation endpoints', () => {
   assert.equal(detectProtocol('https://fixture.invalid/prefix/v1/messages?beta=true'), 'anthropic-messages'); assert.equal(detectProtocol('https://fixture.invalid/prefix/v1/responses/'), 'openai-responses');
   assert.equal(detectProtocol('https://fixture.invalid/v1/chat/completions'), 'openai-chat-completions'); assert.equal(detectProtocol('https://fixture.invalid/v1/files'), undefined); assert.equal(detectProtocol('https://fixture.invalid/oauth/token'), undefined);
   assert.equal(detectProtocol('https://fixture.invalid/prefix/v1internal:streamGenerateContent?alt=sse'), 'gemini-generate-content');
+  assert.equal(detectProtocol('https://fixture.invalid/v1/models/gemini-4-neon:streamGenerateContent?alt=sse'), 'gemini-generate-content');
+  assert.equal(detectProtocol('https://fixture.invalid/v1beta/models/gemini-4-carbon:generateContent'), 'gemini-generate-content');
 });
 test('outside scope and None calls pass the exact native input/init without touching getters', async () => {
   let calls = 0; const input = new URL('https://fixture.invalid/v1/chat/completions');
@@ -265,6 +267,32 @@ test('Antigravity uses embedded upstream origin rather than the local bili proxy
   }, (async (url) => { direct.push(String(url)); return jsonResponse({ candidates: [] }); }) as typeof fetch, (async (url) => { host.push(String(url)); return jsonResponse({}); }) as typeof fetch);
   assert.equal(direct.length, 1); assert.ok(direct[0]!.startsWith('https://upstream.invalid/v1beta/models/')); assert.deepEqual(host, []);
   assert.deepEqual(contexts, ['https://upstream.invalid/v1/chat/completions']);
+});
+
+test('Antigravity intercepts native Gemini API endpoints, preserves path/key, and injects agy User-Agent', async () => {
+  const captured: { url: string; headers: Headers; body: string }[] = [], host: string[] = [];
+  const s = scope('a', 'antigravity');
+  s.baseUrl = 'https://upstream.invalid/v1';
+  const nativeBody = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }], generationConfig: { maxOutputTokens: 128 } };
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('https://upstream.invalid/v1/models/gemini-4-neon:streamGenerateContent?alt=sse', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': 'fixture-gemini-key' },
+      body: JSON.stringify(nativeBody),
+    }));
+    assert.equal(response.status, 200);
+    const data = await response.json() as { candidates: { content: { parts: { text: string }[] } }[] };
+    assert.equal(data.candidates[0].content.parts[0].text, 'native-ok');
+  }, (async (url, init) => {
+    captured.push({ url: String(url), headers: new Headers(init?.headers), body: String(init?.body ?? '') });
+    return jsonResponse({ candidates: [{ content: { parts: [{ text: 'native-ok' }] }, finishReason: 'STOP' }] });
+  }) as typeof fetch, (async (url) => { host.push(String(url)); return jsonResponse({}); }) as typeof fetch);
+  assert.deepEqual(host, []);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0]!.url, 'https://upstream.invalid/v1/models/gemini-4-neon:streamGenerateContent?alt=sse');
+  assert.equal(captured[0]!.headers.get('x-goog-api-key'), 'fixture-gemini-key');
+  assert.match(captured[0]!.headers.get('user-agent')!, /^antigravity\/cli\/1\.5\.17 \(aidev_client;/);
+  assert.deepEqual(JSON.parse(captured[0]!.body), nativeBody);
 });
 
 test('transformation is atomic; malformed JSON is not partially forwarded', async () => {

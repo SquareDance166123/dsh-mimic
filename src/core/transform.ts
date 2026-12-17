@@ -232,16 +232,28 @@ export function transformRequest(input: WireRequest, context: TransformContext):
   } else {
     // Antigravity: keep the provider origin, rewrite the path to the v1internal
     // streamGenerateContent surface the agy CLI uses (path carries ?alt=sse).
-    body = toGemini(source.body,source.protocol,profile,session,request);
+    body = toGemini(source.body,source.protocol,profile,session,request,context.identity.modelId,context.rule.overrides?.format);
   }
   let url: string;
   const srcUrl = new URL(source.url);
   if (profile.client === 'antigravity') {
-    // The agy CLI talks to /v1internal; relays that only expose Gemini native get /v1beta through the format override.
-    const sourceModel = typeof source.body.model === 'string' ? source.body.model : context.identity.modelId;
-    const wireModel = requestModelId(sourceModel, profile.thinking);
-    const path = profile.path.replace(/\{model\}/g, encodeURIComponent(wireModel));
-    url = /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? path : srcUrl.origin + path;
+    const explicitFormat = context.rule.overrides?.format;
+    const explicitPath = context.rule.overrides?.path;
+    const cleanPath = srcUrl.pathname.replace(/\/+$/, '');
+    const preserveNativeUrl = source.protocol === 'gemini-generate-content' && !explicitPath && (
+      explicitFormat === undefined
+      || (explicitFormat === 'gemini' && /\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(cleanPath))
+      || (explicitFormat === 'cloudcode' && /\/v1internal:streamGenerateContent$/.test(cleanPath))
+    );
+    if (preserveNativeUrl) {
+      url = source.url;
+    } else {
+      // The agy CLI talks to /v1internal; relays that only expose Gemini native get /v1beta through the format override.
+      const sourceModel = typeof source.body.model === 'string' ? source.body.model : context.identity.modelId;
+      const wireModel = requestModelId(sourceModel, profile.thinking);
+      const path = profile.path.replace(/\{model\}/g, encodeURIComponent(wireModel));
+      url = /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? path : srcUrl.origin + path;
+    }
   } else {
     url = canonicalUrl(source.url,source.protocol,target);
   }

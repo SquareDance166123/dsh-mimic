@@ -60,6 +60,7 @@ async function readGenerationStream(stream: ReadableStream<Uint8Array> | null, s
 export function detectProtocol(url: string): WireProtocol | undefined {
   const path = new URL(url).pathname.replace(/\/+$/, '');
   if (/\/v1internal:streamGenerateContent$/.test(path)) return 'gemini-generate-content';
+  if (/\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(path)) return 'gemini-generate-content';
   if (/\/chat\/completions$/.test(path)) return 'openai-chat-completions';
   if (/\/responses$/.test(path)) return 'openai-responses';
   if (/\/messages$/.test(path)) return 'anthropic-messages';

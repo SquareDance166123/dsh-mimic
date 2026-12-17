@@ -247,7 +247,47 @@ function geminiToolConfig(choice: Json | undefined): JsonObject | undefined {
   return { functionCallingConfig: { mode: anyMode ? 'ANY' : noneMode ? 'NONE' : 'AUTO' } };
 }
 
-export function toGemini(body: JsonObject, source: WireProtocol, profile: AntigravityProfile, session: string, request: string): JsonObject {
+function clampNativeMaxOutputTokens(target: JsonObject, maxOutputTokens: number | undefined): void {
+  if (maxOutputTokens === undefined) return;
+  const gc = isObject(target.generationConfig) ? target.generationConfig : (target.generationConfig = {});
+  const requested = typeof gc.maxOutputTokens === 'number' && Number.isFinite(gc.maxOutputTokens) && gc.maxOutputTokens > 0 ? Math.trunc(gc.maxOutputTokens) : undefined;
+  gc.maxOutputTokens = requested === undefined ? maxOutputTokens : Math.min(requested, maxOutputTokens);
+}
+
+export function toGemini(body: JsonObject, source: WireProtocol, profile: AntigravityProfile, session: string, request: string, fallbackModel?: string, explicitFormat?: 'cloudcode' | 'gemini'): JsonObject {
+  if (source === 'gemini-generate-content') {
+    const nativeBody = cloneJson(body);
+    const isEnvelope = isObject(nativeBody.request) && Array.isArray(nativeBody.request.contents);
+    if (isEnvelope) {
+      const inner = nativeBody.request as JsonObject;
+      clampNativeMaxOutputTokens(inner, profile.maxOutputTokens);
+      if (explicitFormat === 'gemini') {
+        const plain = cloneJson(inner);
+        delete plain.sessionId;
+        delete plain.labels;
+        return plain;
+      }
+      return nativeBody;
+    }
+    clampNativeMaxOutputTokens(nativeBody, profile.maxOutputTokens);
+    if (explicitFormat === 'cloudcode') {
+      const model = typeof nativeBody.model === 'string' && nativeBody.model ? nativeBody.model : fallbackModel || 'gemini-3.8-flash';
+      const runtimeModel = requestModelId(model, profile.thinking);
+      const contents = Array.isArray(nativeBody.contents) ? nativeBody.contents : [];
+      const requestObj: JsonObject = { ...nativeBody, sessionId: session, labels: { last_step_index: String(Math.max(1, contents.length - 1)), request_id: request, trajectory_id: session, ...modelUsage(model) } };
+      delete requestObj.model;
+      const project = profile.projectId || stableProjectId('antigravity-default');
+      return {
+        project,
+        model: runtimeModel,
+        requestType: 'agent',
+        userAgent: 'antigravity',
+        requestId: 'agent/' + randomUUID() + '/' + Date.now() + '/' + session + '/' + String(Math.max(1, contents.length)),
+        request: requestObj,
+      };
+    }
+    return nativeBody;
+  }
   const model = typeof body.model === 'string' && body.model ? body.model : 'gemini-3.8-flash';
   const effort = profile.thinking;
   const runtimeModel = requestModelId(model, effort);

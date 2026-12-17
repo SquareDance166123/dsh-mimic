@@ -49,6 +49,8 @@ export function detectProtocol(url) {
     const path = new URL(url).pathname.replace(/\/+$/, '');
     if (/\/v1internal:streamGenerateContent$/.test(path))
         return 'gemini-generate-content';
+    if (/\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(path))
+        return 'gemini-generate-content';
     if (/\/chat\/completions$/.test(path))
         return 'openai-chat-completions';
     if (/\/responses$/.test(path))

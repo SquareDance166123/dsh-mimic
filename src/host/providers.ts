@@ -11,6 +11,7 @@ function protocol(value: unknown): WireProtocol | undefined {
   if (typeof value !== 'string') return;
   if (/anthropic|messages/i.test(value)) return 'anthropic-messages';
   if (/responses/i.test(value)) return 'openai-responses';
+  if (/gemini|google-generative-ai/i.test(value)) return 'gemini-generate-content';
   if (/openai|completions/i.test(value)) return 'openai-chat-completions';
   return;
 }

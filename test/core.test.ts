@@ -498,3 +498,27 @@ test('Antigravity clamps output budgets to the runtime family cap',()=>{
  const small=transformRequest(wire(mk({max_tokens:4096}),'anthropic-messages'),ctx('anthropic-messages','antigravity',{format:'gemini'}));
  assert.equal(obj(obj(small.body).generationConfig).maxOutputTokens,4096);
 });
+
+test('Antigravity native Gemini passthrough preserves URL, x-goog-api-key and body while injecting agy User-Agent',()=>{
+ const nativeBody:JsonObject={contents:[{role:'user',parts:[{text:'hello'}]}],generationConfig:{maxOutputTokens:32000,temperature:0.2},systemInstruction:{parts:[{text:'sys'}]}};
+ const req:WireRequest={url:'https://relay.example/v1/models/gemini-4-neon:streamGenerateContent?alt=sse',method:'POST',headers:new Headers({'x-goog-api-key':'<KEY_1>','x-goog-api-client':'old-sdk','content-type':'application/json'}),body:nativeBody};
+ const r=transformRequest(req,ctx('gemini-generate-content','antigravity'));
+ assert.equal(r.changed,true);
+ assert.equal(r.originalProtocol,'gemini-generate-content');
+ assert.equal(r.targetProtocol,'gemini-generate-content');
+ assert.equal(r.url,'https://relay.example/v1/models/gemini-4-neon:streamGenerateContent?alt=sse');
+ assert.equal(r.headers.get('x-goog-api-key'),'<KEY_1>');
+ assert.equal(r.headers.get('x-goog-api-client'),null);
+ assert.equal(r.headers.get('user-agent'),'antigravity/cli/1.5.17 (aidev_client; os_type=Windows; arch=x86_64; cl=982146307; auth_method=consumer)');
+ assert.deepEqual(r.body,nativeBody);
+
+ const clamped=transformRequest(req,ctx('gemini-generate-content','antigravity',{maxOutputTokens:4096}));
+ assert.equal(obj(obj(clamped.body).generationConfig).maxOutputTokens,4096);
+ assert.equal(obj(nativeBody.generationConfig).maxOutputTokens,32000);
+
+ const wrapped=transformRequest(req,ctx('gemini-generate-content','antigravity',{format:'cloudcode'}));
+ assert.equal(wrapped.url,'https://relay.example/v1internal:streamGenerateContent?alt=sse');
+ assert.equal(obj(wrapped.body).requestType,'agent');
+ assert.equal(obj(wrapped.body).userAgent,'antigravity');
+ assert.deepEqual(rows(obj(obj(wrapped.body).request).contents),[{role:'user',parts:[{text:'hello'}]}]);
+});
