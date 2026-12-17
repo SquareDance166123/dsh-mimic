@@ -50,6 +50,14 @@ function reply(payload: unknown, status = 200): Awaited<ReturnType<FetchLike>> {
   return { ok: status >= 200 && status < 300, status, json: async () => payload };
 }
 
+test('Codex TUI public OS and terminal overrides round-trip in the panel and reject header injection', () => {
+  const rule: ProviderRule = {client:'codex',profile:'codex-tui/0.178.0',overrides:{osVersion:'10.0.28000',terminal:'unknown'}};
+  const profileList: PanelState['profiles'] = [{id:'codex-tui/0.178.0',client:'codex',version:'0.178.0',label:'TUI fixture',evidence:'application fixture'}];
+  const draft = ruleToDraft(rule,profileList), restored = draftToRule(draft,profileList);
+  assert.deepEqual(restored.overrides,rule.overrides); assert.equal(restored.profile,rule.profile);
+  for (const bad of [{terminal:'bad\r\nheader'}, {osVersion:'x'.repeat(201)}, {terminal:'bad\0terminal'}]) assert.throws(() => parseOverrides(JSON.stringify(bad),''),DraftValidationError);
+});
+
 // DSH slot registration is isolated from React and uses the observed production service shape.
 test('client UI registers the settings section, the main page, and the left-rail sidebar row on matching identities', () => {
   const injections: string[] = [];
@@ -144,6 +152,44 @@ test('visible rule overrides redact header credentials and hide private IDs', ()
   assert.deepEqual(visibleOverrides({ accountId: 'hidden', deviceId: 'hidden', sdkVersion: '0.75.0',
     instructions: 'full-template', metadataFormat: 'json', beta: ['public'], extraHeaders: { 'X-Api-Key': 'hidden', 'x-app': 'Bearer sk-exampleabcdef' } }),
   { sdkVersion: '0.75.0', instructions: 'full-template', metadataFormat: 'json', beta: ['public'], extraHeaders: { 'x-app': 'Bearer [REDACTED]' } });
+});
+test('API-configured output caps survive decoding, reconciliation and an unrelated row commit', async () => {
+  for (const maxOutputTokens of [1, 8192, 262144]) {
+    const source = state(17);
+    source.config.providers.b.overrides = { maxOutputTokens };
+    const before = JSON.stringify(source);
+    const decoded = await createPanelApi(async () => reply({ ok: true, state: source })).call({ action: 'state' });
+    assert.equal(decoded.state!.config.providers.b.overrides?.maxOutputTokens, maxOutputTokens);
+    let editor = reconcileState(emptyEditorSession(), decoded.state!);
+    assert.equal(editor.snapshot!.config.providers.b.overrides?.maxOutputTokens, maxOutputTokens);
+    assert.deepEqual(JSON.parse(editor.drafts.b.form.overridesText), { maxOutputTokens });
+    assert.equal(isDraftDirty(editor.drafts.b), false);
+    editor = updateDraft(editor, 'a', { concurrencyText: '2' });
+    const request = buildCommitRequest(editor);
+    assert.deepEqual(request.rules.b, source.config.providers.b);
+    assert.deepEqual(request.rules.a, { client: 'none', concurrency: 2 });
+    assert.equal(request.revision, 17);
+    assert.equal(JSON.stringify(source), before);
+  }
+});
+test('an absent output cap stays absent through API decoding and unrelated row commits', async () => {
+  const source = state();
+  source.config.providers.b.overrides = { version: 'custom' };
+  const decoded = await createPanelApi(async () => reply({ ok: true, state: source })).call({ action: 'state' });
+  assert.deepEqual(decoded.state!.config.providers.b.overrides, { version: 'custom' });
+  let editor = reconcileState(emptyEditorSession(), decoded.state!);
+  assert.deepEqual(JSON.parse(editor.drafts.b.form.overridesText), { version: 'custom' });
+  editor = updateDraft(editor, 'a', { concurrencyText: '2' });
+  assert.deepEqual(buildCommitRequest(editor).rules.b.overrides, { version: 'custom' });
+  assert.deepEqual(visibleOverrides(undefined), {});
+  assert.deepEqual(visibleOverrides({}), {});
+});
+test('visible overrides discard invalid output caps without dropping other public fields', () => {
+  const invalid: unknown[] = [undefined, null, '8192', true, false, [], {}, 0, -1, 1.5, 262145, NaN, Infinity, -Infinity];
+  for (const maxOutputTokens of invalid) {
+    assert.deepEqual(visibleOverrides({ version: 'custom', maxOutputTokens: maxOutputTokens as number }),
+      { version: 'custom' }, String(maxOutputTokens));
+  }
 });
 test('client switching picks a matching profile while retaining explicit advanced draft text', () => {
   const original = claudeDraft({ instructionsText: 'complete user template', overridesText: '{"version":"custom"}' });

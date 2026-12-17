@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CacheMetrics } from '../src/host/metrics.js';
+import { PrefixDiagnostics } from '../src/host/diagnostics.js';
 import { defaultConfig, publicConfig } from '../src/host/config.js';
 import { createPanelApi, projectPanelState } from '../src/client/model.js';
 import { cacheDimensionKey, combineCounters, fillHourly, projectCacheDiagnostics, projectCacheReport, selectHourly, selectSamples, tokenBreakdown, validCacheDiagnostics, validCacheReport } from '../src/client/cache-model.js';
-import type { CacheCounters, CacheDiagnosticEntry, CacheDiagnosticsState, CacheReport, PanelState } from '../src/types.js';
+import type { CacheCounters, CacheDiagnosticEntry, CacheDiagnosticsState, CacheReport, PanelState, TransformContext, TransformResult } from '../src/types.js';
 
 const sessionTag = 's-' + 'a'.repeat(24);
 function metrics(): CacheMetrics {
@@ -34,6 +35,47 @@ test('cache client accepts bounded reports produced by the host and retains unkn
   assert.equal(unknown.hitRate, null); assert.equal(unknown.unknownCacheRequests, 1); assert.equal(unknown.cacheReportedRequests, 0);
 });
 
+test('cache panel RPC accepts host-generated Gemini reports and diagnostics', async () => {
+  const protocol = 'gemini-generate-content', profile = 'antigravity-fixture';
+  const url = 'https://relay.invalid/v1beta/models/gemini-test:generateContent';
+  const context: TransformContext = { identity: { providerId: 'gemini', modelId: 'gemini-test', sessionId: 'gemini-session-fixture', requestId: 'gemini-request-fixture', url, protocol },
+    rule: { client: 'antigravity', profile }, deviceId: 'device-fixture', accountId: 'account-fixture' };
+  const result: TransformResult = { url, method: 'POST', headers: new Headers(), body: { contents: [{ role: 'user', parts: [{ text: 'fixture' }] }] },
+    changed: true, originalProtocol: protocol, targetProtocol: protocol, toolNames: {}, profile };
+  const hostDiagnostics = new PrefixDiagnostics();
+  const observed = hostDiagnostics.observe(result, context, { sessionSource: 'host' });
+  assert.ok(observed);
+  hostDiagnostics.complete(observed.id, { outcome: 'success', promptTokens: 100, cachedTokens: 90, writtenTokens: 0, cacheReported: true, hitRate: 0.9 });
+  const hostMetrics = new CacheMetrics(() => 1700000000000);
+  hostMetrics.begin({ providerId: context.identity.providerId, modelId: context.identity.modelId, profile, protocol, sessionTag: observed.sessionTag, sessionSource: 'host' })
+    .complete({ state: 'complete', malformed: false, limitExceeded: false, sample: { prompt: 100, cached: 90, written: 0, cacheReported: true, output: 10 } });
+  const report = hostMetrics.report(), diag = hostDiagnostics.snapshot();
+  for (const fields of [{ cacheReport: report }, { cacheDiagnostics: diag }, { cacheReport: report, cacheDiagnostics: diag }]) {
+    const state = panel(); Object.assign(state.runtime, fields);
+    const api = createPanelApi(async () => new Response(JSON.stringify({ ok: true, state })));
+    const reply = await api.call({ action: 'state' });
+    assert.ok(reply.state);
+    assert.deepEqual(reply.state.runtime.cacheReport, state.runtime.cacheReport);
+    assert.deepEqual(reply.state.runtime.cacheDiagnostics, state.runtime.cacheDiagnostics);
+  }
+  assert.equal(validCacheReport(report), true); assert.equal(validCacheDiagnostics(diag), true);
+  const provider = report.providers[0]!;
+  assert.equal(provider.sessions[0]!.protocol, protocol); assert.equal(provider.models[0]!.protocol, protocol);
+  assert.equal(provider.samples![0]!.protocol, protocol); assert.equal(diag.entries[0]!.protocol, protocol);
+});
+
+test('cache panel RPC still rejects unknown protocols in all cache dimensions and diagnostics', async () => {
+  for (const mutate of [
+    (state: PanelState) => { state.runtime.cacheReport!.providers[0]!.sessions[0]!.protocol = 'unknown-protocol' as never; },
+    (state: PanelState) => { state.runtime.cacheReport!.providers[0]!.models[0]!.protocol = 'unknown-protocol' as never; },
+    (state: PanelState) => { state.runtime.cacheReport!.providers[0]!.samples![0]!.protocol = 'unknown-protocol' as never; },
+    (state: PanelState) => { state.runtime.cacheDiagnostics!.entries[0]!.protocol = 'unknown-protocol' as never; },
+  ]) {
+    const state = panel(); mutate(state);
+    const api = createPanelApi(async () => new Response(JSON.stringify({ ok: true, state })));
+    await assert.rejects(api.call({ action: 'state' }), /结构|格式|有效|响应/);
+  }
+});
 test('cache client rejects raw session identifiers and invalid counters at every public dimension', () => {
   const original = metrics().report();
   for (const mutate of [

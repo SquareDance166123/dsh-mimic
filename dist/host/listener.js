@@ -14,18 +14,22 @@ export function safeUrl(value) {
     }
 }
 export function summarizeBody(body) {
-    function walk(v, key = '') {
+    function walk(v, key = '', depth = 0) {
+        // Only exact top-level budget fields may bypass token-name redaction, and only as safe counts.
+        if (depth === 1 && /^(?:max_output_tokens|max_tokens|max_completion_tokens)$/.test(key)) {
+            return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : REDACTED;
+        }
         if (sensitive.test(key) || identityField.test(key) || /^(?:metadata|arguments|output)$/i.test(key))
             return REDACTED;
         if (key.toLowerCase() === 'input' && !Array.isArray(v))
             return REDACTED;
         // The field rule is applied to the array itself; its items have no field name.
         if (Array.isArray(v))
-            return v.map(x => walk(x));
+            return v.map(x => walk(x, '', depth + 1));
         if (v && typeof v === 'object') {
             const out = Object.create(null);
             for (const [k, x] of Object.entries(v))
-                out[k] = walk(x, k);
+                out[k] = walk(x, k, depth + 1);
             return out;
         }
         if (typeof v === 'string') {

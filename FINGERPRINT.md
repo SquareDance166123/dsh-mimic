@@ -7,13 +7,22 @@
 
 ---
 
+## 0.178.0 TUI 增量对照（2026-12-17）
+
+- 新增显式选择的 `codex-tui/0.178.0`，保留原四档案顺序和 Codex 默认 `codex-cli/0.107.0`；不批量改现有供应商。
+- 应用层对齐本机官方 TUI 的 `codex-tui` UA/originator、SSE、exclude/lite/beta 控制头；header/body 的 session、thread、turn、window、installation 与 turn-metadata 使用同一组关联值。
+- 新档案把源指令保留为 developer 消息，不再注入旧 GPT-5.2 提示词；工具合同、业务 metadata 和显式预算保持原语义；原生 Responses 显式 effort 不改，跨协议输入仍遵循既有适配器（Anthropic max 目前会映射为 high），本轮不顺带改动该策略。不会伪造官方工具命名空间或沙箱/安全审核状态。
+- 新档案在传输层选择 Windows 原生发送器（PowerShell 7 / .NET HttpClient、TLS 1.2、HTTP/1.1 exact）。本机回环观测的 ClientHello 密码套件/扩展顺序/签名算法/分组与官方 Rust 客户端相同，JA3 `6a5d235ee78c6aede6a61448b4e9ff1e`；Node 发送器不同。
+- **证据边界**：这不是完整 native fingerprint 等价声明。HTTP/1 回环已观测到 .NET 把 Host 放在首项、内容头另行序列化，与官方保存的解析头顺序不同（未保存官方 raw casing）；连接池/会话恢复、代理路径、UUIDv7 时钟及自动标题/resume/subagent 生命周期也未证明等同；档案仍 `captureVerified:false`。原生发送失败不得悄悄回退 Node。
+- 网关侧受控对照显示，校验客户端版本/标识的网关会拒绝旧版 `0.107.0` 与非交互式 `codex_exec` 前缀，并接受 `codex-tui/0.178.0`；但具体网关的校验规则可能随时间变化，离线测试与单次实测不构成长期准入保证。
 ## 1. 当前对齐目标
 
 | 客户端 | profile id | 版本 | 分支 | 目标协议 | 证据级别 | captureVerified |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude-code/2.1.63-source` | 2.1.63 | 交互式 CLI / 一方 API-key / agentic | `anthropic-messages` | public-source | false |
 | Claude Code | `claude-code/2.1.63` | 2.1.63 | 兼容规格（UUID + system 1h） | `anthropic-messages` | reference-specification | false |
-| Codex CLI | `codex-cli/0.107.0` | 0.107.0 | 公开 GPT-5.2 Codex 模板 + 0.169 抓包校准 | `openai-responses` | public-source + capture | true |
+| Codex CLI | `codex-cli/0.107.0` | 0.107.0 | 历史公开 GPT-5.2 Codex 模板；部分 0.169 对照不等于完整同版本抓包 | `openai-responses` | public-source + partial comparison | false |
+| Codex TUI | `codex-tui/0.178.0` | 0.178.0 | 本机交互式 TUI 应用层回环观测；保留宿主工具语义 | `openai-responses` | observed-application-layer | false |
 | Antigravity CLI | `antigravity/cli/1.5.17` | 1.5.17 | Gemini generateContent（agy，v1internal streamGenerateContent） | `gemini-generate-content` | reference-specification | false |
 
 **唯一运行时版本源**：`src/core/profiles.ts:49-141`（`PROFILES` 常量表）。`profiles/*.json` 是证据记录，不是第二配置源。

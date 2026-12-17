@@ -12,7 +12,7 @@ const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // Host-private IDs persist across client switches; Codex does not consume them.
 const COMMON = new Set(['version', 'extraHeaders', 'accountId', 'deviceId']);
 const CLAUDE = new Set(['runtimeVersion', 'sdkVersion', 'beta', 'identity', 'metadataFormat']);
-const CODEX = new Set(['originator', 'instructions']);
+const CODEX = new Set(['originator', 'instructions', 'maxOutputTokens', 'osVersion', 'terminal']);
 const ANTI = new Set(['os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens']);
 function record(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -20,7 +20,9 @@ function record(value) {
 function fail(field) {
     throw new ProtocolConversionError('INVALID_PROFILE_OVERRIDES', 'invalid or inactive structured override: ' + field);
 }
-export function isIdentityHeader(name) { return IDENTITY_HEADER.test(name); }
+export function isIdentityHeader(name, profileId) {
+    return IDENTITY_HEADER.test(name) || (profileId === 'codex-tui/0.178.0' && /^(session-id|thread-id|accept-encoding|x-openai-internal-codex-responses-lite)$/i.test(name));
+}
 export function isPrivateHeader(name) { return PRIVATE_HEADER.test(name); }
 export function extraEntries(value) {
     if (!record(value) || Object.keys(value).length > 64)
@@ -92,16 +94,18 @@ export function validateProfileOverrides(value, client) {
             fail(key);
         if (key === 'originator' && (val.length > 120 || !TOKEN.test(val)))
             fail(key);
+        if ((key === 'osVersion' || key === 'terminal') && (val.length > 200 || /[\r\n\0]/.test(val)))
+            fail(key);
         if ((key === 'cl' || key === 'aim' || key === 'projectId') && (val.length > 120 || !TOKEN.test(val)))
             fail(key);
     }
 }
 /** Extra headers assert canonical values; structured fields own fingerprint changes. */
-export function assertCanonicalExtraHeaders(canonical, value) {
+export function assertCanonicalExtraHeaders(canonical, value, profileId) {
     for (const [name, val] of extraEntries(value)) {
         // Only allow-listed identity names assert canonical values; non-allow-listed
         // custom headers are applied verbatim by the transport and skipped here.
-        if (!isIdentityHeader(name))
+        if (!isIdentityHeader(name, profileId))
             continue;
         const expected = canonical.get(name);
         if (expected === null)

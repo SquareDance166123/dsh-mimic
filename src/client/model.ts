@@ -47,10 +47,10 @@ export type FetchLike = (path: string, options: RequestInit) => Promise<Pick<Res
 
 export const EDITABLE_OVERRIDE_KEYS = [
   'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-  'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens',
+  'metadataFormat', 'extraHeaders', 'os', 'osVersion', 'terminal', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens',
 ] as const;
-const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
-const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'] as const;
+const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'osVersion', 'terminal', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
+const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator', 'osVersion', 'terminal'] as const;
 const PRIVATE_KEY = /authorization|cookie|apikey|token|password|secret|credential|accountid|deviceid|sessionid|requestid|userid/i;
 // Match the host identity-header contract; request/session IDs are editable but still redacted in listener entries.
 const CLIENT_IDENTITY_HEADER = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client|x-goog-[a-z-]+|client-metadata)$/i;
@@ -92,6 +92,8 @@ export function visibleOverrides(overrides: ProfileOverrides | undefined): Profi
   if (overrides.metadataFormat === 'legacy' || overrides.metadataFormat === 'json') result.metadataFormat = overrides.metadataFormat;
   if (overrides.thinking === 'off' || overrides.thinking === 'minimal' || overrides.thinking === 'low' || overrides.thinking === 'medium' || overrides.thinking === 'high' || overrides.thinking === 'xhigh') result.thinking = overrides.thinking;
   if (typeof overrides.instructions === 'string') result.instructions = overrides.instructions;
+  if (typeof overrides.maxOutputTokens === 'number' && Number.isInteger(overrides.maxOutputTokens)
+    && overrides.maxOutputTokens >= 1 && overrides.maxOutputTokens <= 262144) result.maxOutputTokens = overrides.maxOutputTokens;
   if (overrides.extraHeaders && isObject(overrides.extraHeaders)) {
     result.extraHeaders = Object.fromEntries(Object.entries(overrides.extraHeaders)
       .filter(([key, value]) => editableIdentityHeader(key) && typeof value === 'string' && value.length <= 4096 && !/[\r\n]/.test(value))
@@ -272,6 +274,7 @@ export function parseOverrides(text: string, instructions: string): ProfileOverr
     if (HEADER_TEXT_OVERRIDES.includes(key as typeof HEADER_TEXT_OVERRIDES[number]) && (/[\r\n]/.test(value) || value.length > 512)) {
       throw new DraftValidationError(key + ' 应为单行版本或客户端标识。');
     }
+    if ((key === 'osVersion' || key === 'terminal') && (value.length > 200 || /[\r\n\0]/.test(value))) throw new DraftValidationError(key + ' 应为不超过 200 字符的单行文本。');
     result[key] = key === 'identity' ? value : value.trim();
   }
   if (input.beta !== undefined) {

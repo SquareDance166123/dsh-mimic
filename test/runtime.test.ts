@@ -1,5 +1,5 @@
 /** Compatibility probe: actual extracted Cordis/LLM compiled modules + built plugin.
- * Services and network responses below are synthetic in-memory fixtures.
+ * Services and responses are synthetic fixtures; simulated sends use loopback HTTP only.
  * No installed application/configuration is patched and no remote model is called.
  * Override DSH_RUNTIME_MODULE_ROOT with an existing extracted dsh root.
  * Legacy @deepseek-ai / node_modules roots are also accepted; no disk probe or loader hook is used.
@@ -11,7 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { setImmediate as tick } from 'node:timers/promises';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { PluginConfig, ProviderRule } from '../src/types.js';
 
 type Obj = Record<string, unknown>;
@@ -133,12 +133,12 @@ class FakeWebServer {
     return result;
   }
 }
-interface Capture { provider: string; url: string; init: RequestInit | undefined }
+interface Capture { provider: string; url: string; init: RequestInit | undefined; transport: 'host-fetch' | 'node-http' }
 interface NativeRequest { provider: string; options: CallOptions; init: RequestInit; raw: string; bodyReads: number }
 interface Fixture {
   ctx: NativeContext; fiber: NativeFiber; llm: NativeLlm; settings: FakeSettings; web: FakeWebServer;
   captures: Capture[]; nativeRequests: NativeRequest[]; guardBodies: Set<string>; adapter: object;
-  closed: string[]; initialFetch: typeof fetch; memoryFetch: typeof fetch;
+  closed: string[]; initialFetch: typeof fetch; memoryFetch: typeof fetch; baseURL: string;
   nested?: (options: CallOptions) => Promise<void>;
   concurrentGate(): void;
   close(): Promise<void>;
@@ -162,12 +162,39 @@ async function fixture(cordis: CordisModule, native: LlmModule, main: MainModule
   const initialFetch = globalThis.fetch;
   const captures: Capture[] = [], nativeRequests: NativeRequest[] = [], closed: string[] = [], guardBodies = new Set<string>();
   let gate: Promise<void> | undefined, releaseGate: (() => void) | undefined, arrivals = 0;
+  async function waitForPeers(): Promise<void> {
+    const currentGate = gate;
+    if (currentGate) { if (++arrivals === 2) releaseGate?.(); await currentGate; }
+  }
+  // The plugin's independent Node HTTP sender must reach a real local socket,
+  // never the host fetch fixture or a remote supplier. Both paths share the gate.
+  const server = createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const headers = new Headers();
+      for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
+      const url = new URL(req.url ?? '/', origin).href;
+      captures.push({ provider: headers.get('x-fixture-provider') ?? 'unknown', url, transport: 'node-http',
+        init: { method: req.method, headers, body: Buffer.concat(chunks).toString('utf8') } });
+      await waitForPeers();
+      const response = reply(url);
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    })().catch(error => { res.destroy(error instanceof Error ? error : new Error(String(error))); });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
+  });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const origin = 'http://127.0.0.1:' + address.port, baseURL = origin + '/v1';
   const memoryFetch: typeof fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
-    assert.equal(new URL(url).origin, 'https://fixture.invalid', 'unexpected non-fixture network attempt');
+    assert.equal(new URL(url).origin, origin, 'unexpected non-loopback fixture request');
     const provider = new Headers(init?.headers).get('x-fixture-provider') ?? 'unknown';
-    captures.push({ provider, url, init });
-    if (gate) { if (++arrivals === 2) releaseGate?.(); await gate; }
+    captures.push({ provider, url, init, transport: 'host-fetch' });
+    await waitForPeers();
     // The original transport deliberately does not inspect a None request body.
     return reply(url);
   };
@@ -202,7 +229,7 @@ async function fixture(cordis: CordisModule, native: LlmModule, main: MainModule
           return raw;
         } });
         nativeRequests.push(record);
-        const response = await globalThis.fetch('https://fixture.invalid/v1/messages', init);
+        const response = await globalThis.fetch(baseURL + '/messages', init);
         await response.text();
         yield { type: 'block-start', index: 0, blockType: 'text' };
         yield { type: 'text-delta', index: 0, text: 'fixture response' };
@@ -216,10 +243,21 @@ async function fixture(cordis: CordisModule, native: LlmModule, main: MainModule
   const providers = [...new Set([...Object.keys(rules), 'native-unconfigured'])];
   llm.registerAdapter(providers, adapter);
   llm.registerConfigurableProviders(providers.map(provider => ({ provider, displayName: provider,
-    settingsNs: 'fixture-adapter-settings', settingsPath: ['providers', provider], defaultBaseURL: 'https://fixture.invalid/v1' })));
-  result = { ctx, fiber, llm, settings, web, captures, nativeRequests, guardBodies, adapter, closed, initialFetch, memoryFetch,
+    settingsNs: 'fixture-adapter-settings', settingsPath: ['providers', provider], defaultBaseURL: baseURL })));
+  result = { ctx, fiber, llm, settings, web, captures, nativeRequests, guardBodies, adapter, closed, initialFetch, memoryFetch, baseURL,
     concurrentGate() { arrivals = 0; gate = new Promise<void>(resolve => { releaseGate = resolve; }); },
-    async close() { releaseGate?.(); try { await fiber.dispose(); } finally { try { await ctx.fiber.dispose(); } finally { globalThis.fetch = initialFetch; } } },
+    async close() {
+      releaseGate?.();
+      try { await fiber.dispose(); } finally {
+        try { await ctx.fiber.dispose(); } finally {
+          globalThis.fetch = initialFetch;
+          await new Promise<void>((resolve, reject) => {
+            server.close(error => { if (error) reject(error); else resolve(); });
+            server.closeAllConnections();
+          });
+        }
+      }
+    },
   };
   try {
     await fiber; await tick();
@@ -271,17 +309,21 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
           f.guardBodies.add(provider); await collect(f.llm.stream(options(provider)));
           assert.equal(request(f, provider).bodyReads, 0);
           assert.equal(capture(f, provider).init, request(f, provider).init);
+          assert.equal(capture(f, provider).transport, 'host-fetch');
           assert.equal(headers(capture(f, provider)).get('user-agent'), 'Harness-fixture/0.2.2');
-          assert.equal(new URL(capture(f, provider).url).pathname, '/v1/messages');
+          assert.equal(capture(f, provider).url, f.baseURL + '/messages');
         }
+        assert.equal(f.captures.filter(row => row.transport === 'node-http').length, 0);
       } finally { await f.close(); }
     });
-    await scenario(t, 'enabled provider transforms final headers/body while frozen hook inputs stay unchanged', async () => {
+    await scenario(t, 'enabled provider bypasses host fetch and sends transformed headers/body over loopback Node HTTP', async () => {
       const f = await fixture(cordis, native, main, { 'native-claude': { client: 'claude-code' } }, 'entry-enabled');
       try {
         const call = options('native-claude'), before = JSON.stringify(call);
         await collect(f.llm.stream(call));
         const sent = capture(f, 'native-claude'), body = payload(sent);
+        assert.equal(sent.transport, 'node-http'); assert.equal(sent.url, f.baseURL + '/messages');
+        assert.equal(f.captures.filter(row => row.transport === 'host-fetch').length, 0, 'enabled simulation must not invoke host fetch');
         assert.notEqual(sent.init, request(f, 'native-claude').init);
         assert.ok(request(f, 'native-claude').bodyReads > 0);
         assert.match(headers(sent).get('user-agent') ?? '', new RegExp('^claude-cli/'));
@@ -299,6 +341,7 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
       const f = await fixture(cordis, native, main, { 'native-filtered': { client: 'claude-code', modelIds: ['different-model'] } }, 'entry-filter');
       try { f.guardBodies.add('native-filtered'); await collect(f.llm.stream(options('native-filtered')));
         assert.equal(request(f, 'native-filtered').bodyReads, 0); assert.equal(capture(f, 'native-filtered').init, request(f, 'native-filtered').init);
+        assert.equal(capture(f, 'native-filtered').transport, 'host-fetch');
       } finally { await f.close(); }
     });
     await scenario(t, 'nested None native call sheds enabled parent async scope and restores parent afterward', async () => {
@@ -309,6 +352,8 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
         await collect(f.llm.stream(options('native-parent')));
         assert.equal(request(f, 'native-child').bodyReads, 0);
         assert.equal(capture(f, 'native-child').init, request(f, 'native-child').init);
+        assert.equal(capture(f, 'native-child').transport, 'host-fetch');
+        assert.equal(capture(f, 'native-parent').transport, 'node-http');
         assert.equal(headers(capture(f, 'native-child')).get('user-agent'), 'Harness-fixture/0.2.2');
         assert.match(headers(capture(f, 'native-parent')).get('user-agent') ?? '', new RegExp('^claude-cli/'));
       } finally { await f.close(); }
@@ -320,7 +365,8 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
         f.guardBodies.add('native-b');
         await Promise.all([collect(f.llm.stream(options('native-a', SESSION_A))), collect(f.llm.stream(options('native-b', SESSION_B)))]);
         const a = capture(f, 'native-a'), b = capture(f, 'native-b');
-        assert.equal(new URL(a.url).pathname, '/v1/messages');
+        assert.equal(a.url, f.baseURL + '/messages');
+        assert.equal(a.transport, 'node-http'); assert.equal(b.transport, 'host-fetch');
         assert.match(headers(a).get('user-agent') ?? '', new RegExp('^claude-cli/'));
         assert.equal(headers(a).get('x-claude-code-session-id'), null);
         assert.match(String(object(payload(a).metadata).user_id), new RegExp('_session_' + SESSION_A + '$'));
@@ -335,7 +381,7 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
       try {
         await collect(f.llm.stream(options('native-b', SESSION_B)));
         const b = capture(f, 'native-b');
-        assert.equal(new URL(b.url).pathname, '/v1/responses');
+        assert.equal(b.url, f.baseURL + '/responses'); assert.equal(b.transport, 'node-http');
         assert.match(headers(b).get('user-agent') ?? '', /codex/i);
         assert.equal(headers(b).get('session_id'), SESSION_B);
         assert.ok(JSON.stringify(payload(b).input).includes('fixture user native-b'));
@@ -362,6 +408,7 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
         await collect(f.llm.stream(options('native-dispose', SESSION_B)));
         const last = f.nativeRequests.at(-1); assert.ok(last); assert.equal(last.bodyReads, 0);
         assert.equal(f.captures.at(-1)?.init, last.init);
+        assert.equal(f.captures.at(-1)?.transport, 'host-fetch');
         assert.equal(headers(f.captures.at(-1) as Capture).get('user-agent'), 'Harness-fixture/0.2.2');
       } finally { await f.close(); }
     });
@@ -374,7 +421,7 @@ test('runtime compatibility uses actual extracted Cordis and LlmRuntime', { time
       node: process.version, versionsVerifiedByOps: { cordis: '4.1.0', llm: '0.2.2-rc.5', schemastery: '3.19.0', cosmokit: '1.9.0' },
       modules: { cordis: CORDIS_URL, llm: LLM_URL, plugin: MAIN_URL, runtimeSourceRoot: RUNTIME_SOURCE_ROOT, runtimeModuleRoot: MODULE_ROOT }, cases: caseResults,
       boundaries: { actualCordis: true, actualLlmRuntime: true, builtMainPlugin: true, loaderEntryMetadataFixture: true,
-        settingsAndWebServerAreFixtures: true, testOnlyHostPeerResolver: false, fetchIsMemoryFixture: true, remoteModelCalls: 0, installedFilesPatched: false },
-      limitations: ['Exercises actual core runtime modules, not the running desktop Host or browser GUI.', 'First standalone main import failed on workspace Schemastery missing @deepseek-ai/cosmokit; every acceptance run uses the normal package-resolution path.', 'Fetch responses are JSON fixtures; full SSE protocol bridging is validated by the response suite.'] }));
+        settingsAndWebServerAreFixtures: true, testOnlyHostPeerResolver: false, hostFetchIsMemoryFixture: true, simulatedTransportIsLoopbackHttp: true, remoteModelCalls: 0, installedFilesPatched: false },
+      limitations: ['Exercises actual core runtime modules, not the running desktop Host or browser GUI.', 'First standalone main import failed on workspace Schemastery missing @deepseek-ai/cosmokit; every acceptance run uses the normal package-resolution path.', 'Responses are synthetic JSON over loopback HTTP (simulated) or in-memory host fetch (passthrough); full SSE protocol bridging is validated by the response suite.'] }));
   }
 });

@@ -25,7 +25,7 @@ const claude=():JsonObject=>({model:'model-a',max_tokens:4096,system:[{type:'tex
 const codex=():JsonObject=>({model:'model-a',instructions:'original developer',input:[{role:'user',content:'original user'}]});
 
 test('profile inventory is pinned and explicitly not capture verified',()=>{
- const p=listProfiles();assert.equal(p.length,4);assert.equal(p[0].id,'claude-code/2.1.63-source');assert.equal(p[1].id,'claude-code/2.1.63');assert.equal(p[2].id,'codex-cli/0.107.0');assert.equal(p[3].id,'antigravity/cli/1.5.17');assert.match(p[0].evidence,/SDK 0.74.0/);assert.equal(resolveProfile({client:'claude-code',profile:p[1].id}).evidence.kind,'reference-specification');assert.match(p[2].evidence,/not an observed full client capture/);
+ const p=listProfiles();assert.equal(p.length,5);assert.equal(p[0].id,'claude-code/2.1.63-source');assert.equal(p[1].id,'claude-code/2.1.63');assert.equal(p[2].id,'codex-cli/0.107.0');assert.equal(p[3].id,'antigravity/cli/1.5.17');assert.match(p[0].evidence,/SDK 0.74.0/);assert.equal(resolveProfile({client:'claude-code',profile:p[1].id}).evidence.kind,'reference-specification');assert.match(p[2].evidence,/not an observed full client capture/);
  p[0].version='mutation';assert.equal(listProfiles()[0].version,'2.1.63');const c=resolveProfile({client:'codex'});assert.equal(c.evidence.commit,'19f8797c0f62abecb347e817aac36d18c5fc554e');assert.equal(c.evidence.captureVerified,false);const g=resolveProfile({client:'antigravity'});assert.equal(g.id,'antigravity/cli/1.5.17');assert.equal((g as { endpoint?: string }).endpoint,'https://daily-cloudcode-pa.googleapis.com');assert.equal(g.evidence.kind,'reference-specification');
 });
 test('full public Codex prompt matches exact pinned SHA256 and byte count',()=>{
@@ -145,6 +145,141 @@ test('the level picked in the client overrides the adapter default effort',()=>{
 });
 test('native Codex injects full template and retains original instructions as developer input',()=>{
  const b=codex();b.metadata={tag:'keep',source:'original-source',session_id:'original-session',cwd:'original-cwd'};const w=wire(b,'openai-responses'),r=transformRequest(w,ctx('openai-responses','codex')),list=rows(r.body.input);assert.equal(r.body.instructions,CODEX_UPSTREAM_INSTRUCTIONS);assert.equal(r.body.base_instructions,undefined);assert.equal(r.url,w.url);assert.equal(list[0].role,'developer');assert.equal(rows(list[0].content)[0].text,'original developer');assert.deepEqual(list[1],rows(b.input)[0]);assert.deepEqual(r.body.metadata,b.metadata);assert.equal(r.headers.get('originator'),'codex_cli_rs');assert.equal(r.headers.get('user-agent'),'codex_cli_rs/0.107.0 (Windows 10.0.26100; x86_64) unknown');assert.equal(r.headers.get('session_id'),SESSION);assert.equal(r.headers.get('x-stainless-helper-method'),null);assert.equal(r.headers.get('anthropic-beta'),null);assert.equal(r.headers.get('x-codex-beta-features'),'remote_compaction_v2');assert.equal(r.headers.get('x-codex-window-id'),SESSION+':0');assert.equal(r.headers.get('thread-id'),SESSION);assert.equal(r.body.prompt_cache_key,SESSION);
+});
+test('native Codex leaves an omitted Responses output budget absent',()=>{
+ const b=codex();freeze(b);const before=JSON.stringify(b),c=ctx('openai-responses','codex'),r=transformRequest(wire(b,'openai-responses'),c);
+ for(const key of ['max_output_tokens','max_tokens','max_completion_tokens'])assert.equal(key in r.body,false,key);
+ assert.equal(JSON.stringify(b),before);assert.equal('max_output_tokens' in transformRequest(r,c).body,false);
+});
+test('native Codex preserves explicit Responses output budgets including 128000 without clamping',()=>{
+ for(const budget of [1024,32768,65536,128000]){
+  const b=codex();b.max_output_tokens=budget;freeze(b);const before=JSON.stringify(b),c=ctx('openai-responses','codex'),r=transformRequest(wire(b,'openai-responses'),c);
+  assert.equal(r.body.max_output_tokens,budget);assert.equal('max_tokens' in r.body,false);assert.equal('max_completion_tokens' in r.body,false);assert.equal(JSON.stringify(b),before);assert.equal(transformRequest(r,c).body.max_output_tokens,budget);
+ }
+});
+test('Codex admission version override changes only UA and stays provider scoped',()=>{
+ const b:JsonObject={...codex(),model:'gpt-5.2-codex',stream:true,max_output_tokens:128000,reasoning:{effort:'high'},store:false,include:['reasoning.encrypted_content']};
+ const w=wire(b,'openai-responses'),c=ctx('openai-responses','codex');c.identity.providerId='fixture-relay';c.rule.profile='codex-cli/0.107.0';
+ const old=transformRequest(w,c),upgraded=transformRequest(w,{...c,rule:{...c.rule,overrides:{version:'0.178.0'}}});
+ assert.equal(upgraded.headers.get('user-agent'),'codex_cli_rs/0.178.0 (Windows 10.0.26100; x86_64) unknown');
+ const oldHeaders=new Headers(old.headers);oldHeaders.set('user-agent',String(upgraded.headers.get('user-agent')));assert.deepEqual(hdr(upgraded.headers),hdr(oldHeaders));
+ assert.deepEqual(upgraded.body,old.body);assert.equal(upgraded.url,old.url);assert.equal(upgraded.method,old.method);assert.equal(upgraded.headers.get('authorization'),w.headers.get('authorization'));
+ assert.equal(upgraded.body.max_output_tokens,128000);assert.deepEqual(upgraded.body.reasoning,{effort:'high'});assert.equal(upgraded.body.instructions,CODEX_UPSTREAM_INSTRUCTIONS);
+ assert.equal(resolveProfile({client:'codex',profile:'codex-cli/0.107.0'}).version,'0.107.0');assert.equal(transformRequest(w,c).headers.get('user-agent'),old.headers.get('user-agent'));
+});
+
+test('Codex optional output cap is absent from the default profile and does not mutate it',()=>{
+ const base=resolveProfile({client:'codex'});assert.equal('maxOutputTokens' in base,false);assert.equal(base.version,'0.107.0');
+ const capped=resolveProfile({client:'codex',overrides:{maxOutputTokens:4096}});if(capped.client!=='codex')throw new Error('profile kind');assert.equal(capped.maxOutputTokens,4096);assert.equal(capped.instructions,CODEX_UPSTREAM_INSTRUCTIONS);
+ assert.equal('maxOutputTokens' in resolveProfile({client:'codex'}),false);assert.equal('maxOutputTokens' in resolveProfile({client:'codex',overrides:{}}),false);
+});
+test('Codex opt-in cap fills omitted budgets and only lowers valid native Responses budgets',()=>{
+ const cases:{limits:JsonObject;expected:number}[]=[{limits:{},expected:4096},...[0,1,64,2048,4096,128000,Number.MAX_SAFE_INTEGER].map(budget=>({limits:{max_output_tokens:budget},expected:Math.min(budget,4096)}))];
+ for(const {limits,expected} of cases){
+  const b:JsonObject={...codex(),...limits};freeze(b);const before=JSON.stringify(b),c=ctx('openai-responses','codex',{maxOutputTokens:4096}),w=wire(b,'openai-responses'),headers=hdr(w.headers),r=transformRequest(w,c);
+  assert.equal(r.body.max_output_tokens,expected);assert.equal('max_tokens' in r.body,false);assert.equal('max_completion_tokens' in r.body,false);assert.equal(JSON.stringify(b),before);assert.deepEqual(hdr(w.headers),headers);assert.equal(r.headers.get('authorization'),w.headers.get('authorization'));assert.deepEqual(transformRequest(r,c).body,r.body);
+ }
+});
+test('Codex opt-in cap preserves explicit invalid native budgets rather than repairing them',()=>{
+ const invalid:Json[]=[null,'128000',true,-1,1.5,Number.MAX_SAFE_INTEGER+1,NaN,Infinity,[],{budget:128000}];
+ for(const budget of invalid){
+  const b:JsonObject={...codex(),max_output_tokens:budget};freeze(b);const c=ctx('openai-responses','codex',{maxOutputTokens:4096}),r=transformRequest(wire(b,'openai-responses'),c);
+  assert.deepEqual(r.body.max_output_tokens,budget);assert.deepEqual(b.max_output_tokens,budget);assert.deepEqual(transformRequest(r,c).body.max_output_tokens,budget);
+ }
+});
+test('Codex opt-in cap applies after cross-protocol output budget precedence',()=>{
+ const cases:{protocol:WireProtocol;limits:JsonObject;expected:Json}[]=[
+  {protocol:'openai-chat-completions',limits:{max_tokens:64,max_completion_tokens:128000},expected:4096},
+  {protocol:'openai-chat-completions',limits:{max_tokens:128000,max_completion_tokens:64},expected:64},
+  {protocol:'openai-chat-completions',limits:{max_tokens:128000,max_completion_tokens:0},expected:0},
+  {protocol:'openai-chat-completions',limits:{max_tokens:128000,max_completion_tokens:null},expected:4096},
+  {protocol:'openai-chat-completions',limits:{max_tokens:128000,max_completion_tokens:-1},expected:-1},
+  {protocol:'openai-chat-completions',limits:{max_tokens:128000,max_completion_tokens:'128000'},expected:'128000'},
+  {protocol:'openai-chat-completions',limits:{max_tokens:128000},expected:4096},
+  {protocol:'openai-chat-completions',limits:{},expected:4096},
+  {protocol:'anthropic-messages',limits:{max_tokens:128000},expected:4096},
+  {protocol:'anthropic-messages',limits:{max_tokens:64},expected:64},
+  {protocol:'anthropic-messages',limits:{max_tokens:0},expected:0},
+  {protocol:'anthropic-messages',limits:{max_tokens:-1},expected:-1},
+  {protocol:'anthropic-messages',limits:{},expected:4096},
+ ];
+ for(const {protocol,limits,expected} of cases){
+  const b:JsonObject={model:'model-a',messages:[{role:'user',content:'cap fixture'}],...limits};freeze(b);const before=JSON.stringify(b),c=ctx(protocol,'codex',{maxOutputTokens:4096}),r=transformRequest(wire(b,protocol),c);
+  assert.equal(r.body.max_output_tokens,expected);assert.equal('max_tokens' in r.body,false);assert.equal('max_completion_tokens' in r.body,false);assert.equal(JSON.stringify(b),before);assert.deepEqual(transformRequest(r,c).body,r.body);
+ }
+});
+test('Codex opt-in cap is idempotent for serialized replay and unset restores the untouched original',()=>{
+ const b:JsonObject={...codex(),max_output_tokens:128000},c=ctx('openai-responses','codex',{maxOutputTokens:4096});freeze(b);const a=transformRequest(wire(b,'openai-responses'),c),r=transformRequest(a,c);assert.deepEqual(r.body,a.body);assert.deepEqual(hdr(r.headers),hdr(a.headers));
+ const replay:WireRequest={url:a.url,method:a.method,headers:new Headers(a.headers),body:JSON.parse(JSON.stringify(a.body))};assert.deepEqual(transformRequest(replay,c).body,a.body);
+ delete c.rule.overrides;assert.equal(transformRequest(r,c).body.max_output_tokens,128000);assert.equal(b.max_output_tokens,128000);
+});
+test('output cap override bounds apply to Codex and Antigravity but remain inactive for Claude',()=>{
+ for(const client of ['codex','antigravity'] as const){
+  for(const maxOutputTokens of [1,262144]){const p=resolveProfile({client,overrides:{maxOutputTokens}});if(p.client==='claude-code')throw new Error('profile kind');assert.equal(p.maxOutputTokens,maxOutputTokens);}
+  for(const value of [null,'4096',true,0,-1,1.5,262145,Number.MAX_SAFE_INTEGER,NaN,Infinity])assert.throws(()=>resolveProfile({client,overrides:{maxOutputTokens:value} as ProfileOverrides}),code('INVALID_PROFILE_OVERRIDES'));
+ }
+ assert.throws(()=>resolveProfile({client:'claude-code',overrides:{maxOutputTokens:4096}}),code('INVALID_PROFILE_OVERRIDES'));
+});
+test('Codex opt-in cap neither injects nor overrides reasoning at native and converted boundaries',()=>{
+ for(const control of [{},{reasoning:{effort:'low',summary:'detailed'}},{reasoning:{effort:'high'}}] as JsonObject[]){
+  const b:JsonObject={...codex(),max_output_tokens:128000,...control};freeze(b);const c=ctx('openai-responses','codex',{maxOutputTokens:4096});c.identity.reasoningEffort='max';const r=transformRequest(wire(b,'openai-responses'),c);
+  assert.equal(r.body.max_output_tokens,4096);assert.deepEqual(r.body.reasoning,b.reasoning);assert.equal('reasoning' in r.body,'reasoning' in b);assert.deepEqual(transformRequest(r,c).body.reasoning,b.reasoning);
+ }
+ const cases:{protocol:WireProtocol;body:JsonObject}[]=[
+  {protocol:'openai-chat-completions',body:{model:'model-a',messages:[{role:'user',content:'reasoning fixture'}],max_completion_tokens:128000,reasoning_effort:'low'}},
+  {protocol:'anthropic-messages',body:{...claude(),max_tokens:128000,thinking:{type:'enabled',budget_tokens:1024},output_config:{effort:'medium'}}},
+ ];
+ for(const {protocol,body} of cases){const c=ctx(protocol,'codex',{maxOutputTokens:4096});c.identity.reasoningEffort='max';const capped=transformRequest(wire(body,protocol),c),uncapped=transformRequest(wire(body,protocol),ctx(protocol,'codex'));assert.equal(capped.body.max_output_tokens,4096);assert.deepEqual(capped.body.reasoning,uncapped.body.reasoning);}
+});
+test('chat to Codex prefers max_completion_tokens over max_tokens and never invents an omitted budget',()=>{
+ const cases:{limits:JsonObject;expected:number|null}[]=[
+  {limits:{max_tokens:8192,max_completion_tokens:2048},expected:2048},
+  {limits:{max_tokens:2048,max_completion_tokens:128000},expected:128000},
+  {limits:{max_completion_tokens:4096},expected:4096},
+  {limits:{max_tokens:16384},expected:16384},
+  {limits:{},expected:null},
+ ];
+ for(const {limits,expected} of cases){
+  const b:JsonObject={model:'model-a',messages:[{role:'user',content:'budget fixture'}],...limits};freeze(b);const before=JSON.stringify(b),r=transformRequest(wire(b,'openai-chat-completions'),ctx('openai-chat-completions','codex'));
+  if(expected===null)assert.equal('max_output_tokens' in r.body,false);else assert.equal(r.body.max_output_tokens,expected);
+  assert.equal('max_tokens' in r.body,false);assert.equal('max_completion_tokens' in r.body,false);assert.equal(JSON.stringify(b),before);
+ }
+});
+test('Codex identity reasoningEffort neither injects nor overrides native Responses reasoning',()=>{
+ const controls:JsonObject[]=[{},{reasoning:{effort:'low',summary:'detailed'}},{reasoning:{effort:'xhigh',summary:'auto'}}];
+ for(const effort of ['low','max'])for(const control of controls){
+  const b:JsonObject={...codex(),...control};freeze(b);const before=JSON.stringify(b),c=ctx('openai-responses','codex');c.identity.reasoningEffort=effort;const r=transformRequest(wire(b,'openai-responses'),c);
+  assert.deepEqual(r.body.reasoning,b.reasoning);assert.equal('reasoning' in r.body,'reasoning' in b);assert.equal(JSON.stringify(b),before);assert.deepEqual(transformRequest(r,c).body.reasoning,b.reasoning);
+ }
+});
+test('chat to Codex converts source reasoning_effort without applying the client identity default',()=>{
+ for(const effort of ['none','minimal','low','medium','high','xhigh']){
+  const b:JsonObject={model:'model-a',messages:[{role:'user',content:'reasoning fixture'}],reasoning_effort:effort},c=ctx('openai-chat-completions','codex');c.identity.reasoningEffort='max';const r=transformRequest(wire(b,'openai-chat-completions'),c);
+  assert.deepEqual(r.body.reasoning,{effort});assert.equal('reasoning_effort' in r.body,false);assert.equal(b.reasoning_effort,effort);
+ }
+});
+test('Anthropic to Codex maps thinking budgets at the 1024 and 4096 boundaries',()=>{
+ const cases:{thinking:JsonObject;effort:string|null}[]=[
+  {thinking:{type:'enabled',budget_tokens:1024},effort:'low'},
+  {thinking:{type:'enabled',budget_tokens:1025},effort:'medium'},
+  {thinking:{type:'enabled',budget_tokens:4096},effort:'medium'},
+  {thinking:{type:'enabled',budget_tokens:4097},effort:'high'},
+  {thinking:{type:'enabled',budget_tokens:16384},effort:'high'},
+  {thinking:{type:'adaptive'},effort:'high'},
+  {thinking:{type:'disabled'},effort:null},
+ ];
+ for(const {thinking,effort} of cases){
+  const b:JsonObject={...claude(),max_tokens:128000,thinking};freeze(b);const before=JSON.stringify(b),r=transformRequest(wire(b,'anthropic-messages'),ctx('anthropic-messages','codex'));
+  if(effort===null)assert.equal('reasoning' in r.body,false);else assert.deepEqual(r.body.reasoning,{effort});
+  assert.equal(r.body.max_output_tokens,128000);assert.equal('thinking' in r.body,false);assert.equal(JSON.stringify(b),before);
+ }
+});
+test('Anthropic output_config effort takes priority over the converted thinking budget for Codex',()=>{
+ for(const [effort,expected] of [['low','low'],['medium','medium'],['high','high'],['max','high']]){
+  const b:JsonObject={...claude(),thinking:{type:'enabled',budget_tokens:1024},output_config:{effort}},r=transformRequest(wire(b,'anthropic-messages'),ctx('anthropic-messages','codex'));
+  assert.deepEqual(r.body.reasoning,{effort:expected});assert.equal('thinking' in r.body,false);assert.equal('output_config' in r.body,false);assert.deepEqual(b.output_config,{effort});
+ }
+ const b:JsonObject={...claude(),thinking:{type:'disabled'},output_config:{effort:'medium'}},r=transformRequest(wire(b,'anthropic-messages'),ctx('anthropic-messages','codex'));assert.deepEqual(r.body.reasoning,{effort:'medium'});
 });
 test('every stateless Codex request carries template plus stable session/source/cwd defaults',()=>{
  const c=ctx('openai-responses','codex'),a=transformRequest(wire({model:'model-a',input:'hello'},'openai-responses'),c);c.identity.requestId='next-request';const b=transformRequest(wire({model:'model-a',input:'next'},'openai-responses'),c);assert.equal(a.body.instructions,CODEX_UPSTREAM_INSTRUCTIONS);assert.equal(b.body.instructions,CODEX_UPSTREAM_INSTRUCTIONS);assert.deepEqual(obj(a.body.metadata),{session_id:SESSION,source:'codex_cli_rs',cwd:'E:/fixture/project'});assert.equal(a.body.input,'hello');assert.equal(b.body.input,'next');assert.equal(a.headers.get('session_id'),b.headers.get('session_id'));assert.equal(a.body.prompt_cache_key,SESSION);assert.equal(b.body.prompt_cache_key,SESSION);

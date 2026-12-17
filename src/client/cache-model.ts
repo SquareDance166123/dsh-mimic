@@ -7,7 +7,7 @@ export const COUNTER_KEYS = ['requests', 'success', 'failed', 'cancelled', 'inco
 const POINT_KEYS = ['requests', 'promptTokens', 'knownPromptTokens', 'cachedTokens', 'writtenTokens', 'outputTokens'] as const;
 const MAX_HOURLY = 48;
 const HOUR_MS = 3600000;
-const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions'];
+const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions', 'gemini-generate-content'];
 const CHANGES = ['cold', 'model', 'profile', 'protocol', 'endpoint', 'cache-key', 'system', 'tools', 'parameters', 'history', 'append', 'unchanged', 'unknown'];
 const OUTCOMES = ['success', 'http-error', 'stream-error', 'cancelled', 'incomplete'];
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

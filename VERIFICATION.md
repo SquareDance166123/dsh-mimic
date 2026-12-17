@@ -9,12 +9,21 @@
 ```bash
 pnpm run typecheck     # tsc --noEmit
 pnpm run build         # 生成 dist/（宿主 ESM + 浏览器 ModuleLoader bundle）
-pnpm test              # 构建 + 11 个测试文件
+pnpm test              # 构建 + package.json 指定的测试文件
 pnpm run test:runtime  # 真实抽取的 Cordis / LlmRuntime 兼容性
 pnpm run pack          # 生成 release/*.tgz
 ```
 
-### 当前基线（2026-12-12，node v24.22.0 / pnpm 11.28.9）
+### 当前基线（2026-12-17，Node v26.12.1 / PowerShell 7.6.9）
+
+- `pnpm test` 已重新构建，**483 / 483 通过、0 失败、0 跳过**。其中包含新 TUI 身份策略、19 项 Windows 原生桥接/HTTP/回环测试。
+- 复核时设置 `DSH_ASSERT_CODEX_TLS_FIXTURE=1`：在真实回环 socket 上断言该机器捕获的官方 ClientHello 字段；JA3 为 `6a5d235ee78c6aede6a61448b4e9ff1e`。这不是跨系统、代理、连接池或完整指纹等价保证。
+- `pnpm run typecheck` 通过。
+- 下表 2026-12-12 的 343 项和真实 runtime 10 项是历史记录；**本轮没有重跑真实 DSH runtime integration**，不能把本地测试当作其结果。
+- 受控外部网关对照实测表明：`codex-cli/0.107.0` 默认版本在要求新版客户端的网关上返回 403 客户端准入拒绝，而 `codex-tui/0.178.0`（及 `codex-cli/0.107.0` 覆盖 `version=0.178.0`）在网关可用时均返回 HTTP 200 与完整响应（仍受上游自身可用性与过载波动影响）。
+- 新档案为显式 opt-in；已知差异包括 HTTP/1 序列化顺序、连接池/会话恢复、代理路径、UUIDv7 时钟及工具/沙箱运行时语义。
+
+### 历史基线（2026-12-12，node v24.22.0 / pnpm 11.28.9）
 
 | 检查 | 结果 |
 | --- | --- |

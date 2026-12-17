@@ -14,7 +14,7 @@ const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // Host-private IDs persist across client switches; Codex does not consume them.
 const COMMON = new Set(['version','extraHeaders','accountId','deviceId']);
 const CLAUDE = new Set(['runtimeVersion','sdkVersion','beta','identity','metadataFormat']);
-const CODEX = new Set(['originator','instructions']);
+const CODEX = new Set(['originator','instructions','maxOutputTokens','osVersion','terminal']);
 const ANTI = new Set(['os','arch','cl','thinking','projectId','xClient','aim','path','format','maxOutputTokens']);
 function record(value: unknown): value is Record<string,unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -22,7 +22,9 @@ function record(value: unknown): value is Record<string,unknown> {
 function fail(field: string): never {
   throw new ProtocolConversionError('INVALID_PROFILE_OVERRIDES', 'invalid or inactive structured override: ' + field);
 }
-export function isIdentityHeader(name: string): boolean { return IDENTITY_HEADER.test(name); }
+export function isIdentityHeader(name: string, profileId?: string): boolean {
+  return IDENTITY_HEADER.test(name) || (profileId === 'codex-tui/0.178.0' && /^(session-id|thread-id|accept-encoding|x-openai-internal-codex-responses-lite)$/i.test(name));
+}
 export function isPrivateHeader(name: string): boolean { return PRIVATE_HEADER.test(name); }
 export function extraEntries(value: unknown): [string,string][] {
   if (!record(value) || Object.keys(value).length > 64) throw new ProtocolConversionError('INVALID_EXTRA_HEADERS', 'identity extraHeaders must be a bounded string record');
@@ -61,15 +63,16 @@ export function validateProfileOverrides(value: unknown, client: Exclude<ClientK
     if ((key === 'version' || key === 'sdkVersion') && (val.length > 120 || !VERSION.test(val))) fail(key);
     if (key === 'runtimeVersion' && (val.length > 120 || !RUNTIME_VERSION.test(val))) fail(key);
     if (key === 'originator' && (val.length > 120 || !TOKEN.test(val))) fail(key);
+    if ((key === 'osVersion' || key === 'terminal') && (val.length > 200 || /[\r\n\0]/.test(val))) fail(key);
     if ((key === 'cl' || key === 'aim' || key === 'projectId') && (val.length > 120 || !TOKEN.test(val))) fail(key);
   }
 }
 /** Extra headers assert canonical values; structured fields own fingerprint changes. */
-export function assertCanonicalExtraHeaders(canonical: Headers, value: unknown): void {
+export function assertCanonicalExtraHeaders(canonical: Headers, value: unknown, profileId?: string): void {
   for (const [name,val] of extraEntries(value)) {
     // Only allow-listed identity names assert canonical values; non-allow-listed
     // custom headers are applied verbatim by the transport and skipped here.
-    if (!isIdentityHeader(name)) continue;
+    if (!isIdentityHeader(name, profileId)) continue;
     const expected = canonical.get(name);
     if (expected === null) throw new ProtocolConversionError('UNSUPPORTED_IDENTITY_HEADER', 'profile does not generate identity header: ' + name);
     if (val !== expected) throw new ProtocolConversionError('INCONSISTENT_PROFILE_HEADER', 'extraHeader conflicts with the resolved structured profile: ' + name);

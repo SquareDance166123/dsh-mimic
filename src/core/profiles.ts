@@ -1,11 +1,14 @@
 import type { PanelState, ProfileOverrides, ProviderRule } from '../types.js';
 import type { ClaudeBillingControls } from './billing.js';
 import { CODEX_PROMPT_SHA256, CODEX_UPSTREAM_INSTRUCTIONS } from './codex-prompt.js';
+import { CODEX_TUI_DEFAULT_INSTRUCTIONS } from './codex-tui-prompt.js';
 import { validateProfileOverrides } from './overrides.js';
 
 export interface ProfileEvidence {
-  kind: 'public-source' | 'reference-specification';
+  kind: 'public-source' | 'reference-specification' | 'observed-application-layer';
   captureVerified: false;
+  /** Scoped capture evidence is not a claim of complete HTTP/TLS or upstream parity. */
+  capturedEvidence?: { scope: 'application-layer-loopback'; transportVerified: false };
   description: string;
   sources: readonly string[];
   commit?: string;
@@ -29,8 +32,12 @@ export interface ClaudeProfile extends CommonProfile {
 }
 export interface CodexProfile extends CommonProfile {
   client: 'codex'; originator: string; instructions: string;
+  /** Omitted on the historical profile to preserve its exact transformation policy. */
+  wirePolicy?: 'tui-0.178';
   os: string; osVersion: string; arch: string; terminal: string;
   betaFeatures: string;
+  /** Optional lower-only relay cap; absent in the default public-source profile. */
+  maxOutputTokens?: number;
 }
 export interface AntigravityProfile extends CommonProfile {
   client: 'antigravity';
@@ -121,6 +128,22 @@ const CODEX: CodexProfile = {
     ],
   },
 };
+const CODEX_TUI: CodexProfile = {
+  id:'codex-tui/0.178.0',client:'codex',version:'0.178.0',wirePolicy:'tui-0.178',
+  label:'Codex TUI 0.178.0 · application-layer loopback verified / TLS unverified',
+  originator:'codex-tui',instructions:CODEX_TUI_DEFAULT_INSTRUCTIONS,
+  os:'Windows',osVersion:'10.0.28000',arch:'x86_64',terminal:'unknown',extraHeaders:{},betaFeatures:'remote_compaction_v2',
+  evidence:{
+    kind:'observed-application-layer',captureVerified:false,
+    capturedEvidence:{scope:'application-layer-loopback',transportVerified:false},
+    description:'Official 0.178.0 interactive TUI application-layer loopback verified: codex-tui UA/control headers, correlated session/turn metadata, developer-message instructions and Responses defaults. This opt-in compatibility body policy preserves host tools and business fields rather than inventing official tool schemas or sandbox state. Terminal/OS values are reference fixture values. TLS/HTTP2/header order, UUIDv7 timing and upstream admission are unverified; not a full client capture-equivalence claim.',
+    sources:[
+      '../artifacts/codex-reference/interactive-tui.redacted.json',
+      '../artifacts/codex-reference/baseline/requests.json',
+      'https://www.npmjs.com/package/@openai/codex/v/0.178.0',
+    ],
+  },
+};
 const ANTIGRAVITY_PATHS = {
   cloudcode: '/v1internal:streamGenerateContent?alt=sse',
   gemini: '/v1beta/models/{model}:streamGenerateContent?alt=sse',
@@ -142,7 +165,7 @@ const ANTIGRAVITY: AntigravityProfile = {
     ],
   },
 };
-const PROFILES: readonly ClientProfile[] = [CLAUDE_SOURCE,CLAUDE_COMPATIBILITY,CODEX,ANTIGRAVITY];
+const PROFILES: readonly ClientProfile[] = [CLAUDE_SOURCE,CLAUDE_COMPATIBILITY,CODEX,ANTIGRAVITY,CODEX_TUI];
 
 /** Replays the selected first-party API-key/agentic beta branch; feature-flag betas are not invented. */
 export function claudeBetas(profile: ClaudeProfile, model: string): string[] {
@@ -170,7 +193,9 @@ export function resolveProfile(rule: ProviderRule): ClientProfile {
     beta:[...(o.beta??base.beta)],betaPolicy:o.beta===undefined?base.betaPolicy:'fixed',betaMarkers:{...base.betaMarkers},
     identity:o.identity??base.identity,metadataFormat:o.metadataFormat??base.metadataFormat,
     cache:{...base.cache},headers:{...base.headers},billing:{...base.billing,sampleIndices:[...base.billing.sampleIndices]}};
-  if (base.client==='codex') return {...base,...common,client:'codex',originator:o.originator??base.originator,instructions:o.instructions??base.instructions};
+  if (base.client==='codex') return {...base,...common,client:'codex',originator:o.originator??base.originator,instructions:o.instructions??base.instructions,
+    osVersion:o.osVersion??base.osVersion,terminal:o.terminal??base.terminal,
+    ...(o.maxOutputTokens===undefined?{}:{maxOutputTokens:o.maxOutputTokens})};
   return {...base,...common,client:'antigravity',os:o.os??base.os,arch:o.arch??base.arch,cl:o.cl??base.cl,
     path:o.path??(o.format==='gemini'?ANTIGRAVITY_PATHS.gemini:base.path),format:o.format??base.format,
     maxOutputTokens:o.maxOutputTokens??base.maxOutputTokens,

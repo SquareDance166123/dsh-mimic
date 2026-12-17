@@ -49,9 +49,10 @@ export function validateRule(value: unknown): ProviderRule {
   if (value.overrides !== undefined) {
     if (!object(value.overrides)) throw new RpcError('INVALID_OVERRIDES', '高级覆盖应为 JSON 对象。');
     const overrides: ProfileOverrides = {};
-    const stringKeys = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'instructions', 'originator', 'accountId', 'deviceId', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
+    const stringKeys = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'instructions', 'originator', 'accountId', 'deviceId', 'os', 'osVersion', 'terminal', 'arch', 'cl', 'projectId', 'xClient', 'aim'] as const;
     for (const key of stringKeys) if (value.overrides[key] !== undefined) {
       if (!text(value.overrides[key], key === 'instructions' ? 250000 : 4096)) throw new RpcError('INVALID_OVERRIDES', '高级覆盖字段格式无效：' + key);
+      if ((key === 'osVersion' || key === 'terminal') && ((value.overrides[key] as string).length > 200 || /[\r\n\0]/.test(value.overrides[key] as string))) throw new RpcError('INVALID_OVERRIDES', 'Codex 系统版本与终端应为不超过 200 字符的单行文本。');
       overrides[key] = value.overrides[key] as string;
     }
     if (value.overrides.metadataFormat !== undefined) {

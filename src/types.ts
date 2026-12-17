@@ -6,6 +6,8 @@ export type JsonObject = { [key: string]: Json };
 export interface ProfileOverrides {
   version?: string; runtimeVersion?: string; sdkVersion?: string; beta?: string[];
   identity?: string; instructions?: string; originator?: string;
+  /** Codex UA fixture controls; not a claim about the host OS or actual terminal. */
+  osVersion?: string; terminal?: string;
   metadataFormat?: 'legacy' | 'json'; accountId?: string; deviceId?: string;
   /** Antigravity wire tuning: UA segments and Gemini request knobs. */
   os?: string; arch?: string; cl?: string;
@@ -44,6 +46,8 @@ export interface RequestIdentity {
   url: string; protocol: WireProtocol; cwd?: string;
   /** Reasoning level the client selected for this turn (DSH GenerateOptions). */
   reasoningEffort?: string;
+  /** Optional captured turn clock; omitted rather than synthesized from wall time. */
+  turnStartedAtUnixMs?: number;
 }
 export interface TransformContext {
   identity: RequestIdentity;
@@ -64,12 +68,24 @@ export interface TransformResult extends WireRequest {
   toolNames: Record<string, string>;
   profile: string;
 }
+/** Bounded technical response metadata only: never headers, text, IDs or arbitrary upstream strings. */
+export interface ResponseDiagnostic {
+  format: 'sse' | 'json' | 'unknown';
+  state: 'complete' | 'failed' | 'cancelled' | 'incomplete';
+  terminal: boolean; malformed: boolean; limitExceeded: boolean; events: number;
+  /** Event values are mapped through a fixed protocol allowlist; all other names become other. */
+  firstEvent?: string; lastEvent?: string;
+  status?: 'queued' | 'in_progress' | 'completed' | 'incomplete' | 'failed' | 'cancelled' | 'other';
+  incompleteReason?: 'max_output_tokens' | 'content_filter' | 'other';
+  bodyReadError?: boolean;
+}
 export interface ListenerEntry {
   id: string; time: string; providerId: string; modelId: string;
   client: Exclude<ClientKind, 'none'>; profile: string;
   url: string; protocol: WireProtocol; targetProtocol: WireProtocol;
   headers: Record<string, string>;
   body: JsonObject; status?: number; error?: string;
+  response?: ResponseDiagnostic;
   /** Level the client asked for; differs from the body when the adapter defaulted. */
   requestedEffort?: string;
 }

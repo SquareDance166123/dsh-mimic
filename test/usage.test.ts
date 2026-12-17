@@ -217,3 +217,131 @@ test('Gemini SSE ends complete at EOF without a terminal frame', () => {
 test('Gemini unsafe token counts stay absent', () => {
   assert.deepEqual(readUsage({ promptTokenCount: 1.5, candidatesTokenCount: -1, thoughtsTokenCount: 2 }, 'gemini-generate-content'), { output: 2, reasoning: 2 });
 });
+
+function observeDiagnostics(text: string, protocol: WireProtocol = 'openai-responses', contentType?: string, chunk = 7) {
+  const collector = new UsageCollector(protocol, contentType), bytes = encoder.encode(text);
+  for (let i = 0; i < bytes.length; i += chunk) collector.push(bytes.subarray(i, i + chunk));
+  const observation = collector.finish();
+  return { collector, observation, diagnostic: collector.diagnostics() };
+}
+
+test('diagnostics distinguish actual Responses incomplete reasons with zero or absent usage', () => {
+  for (const reason of ['max_output_tokens', 'content_filter'] as const) {
+    const { observation, diagnostic } = observeDiagnostics(JSON.stringify({
+      status: 'incomplete', incomplete_details: { reason }, max_output_tokens: 4096,
+      usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { cached_tokens: 0 } },
+    }), 'openai-responses', 'application/json', 1);
+    assert.deepEqual(observation, { sample: { ...sample(0, 0), output: 0 }, state: 'incomplete', malformed: false, limitExceeded: false });
+    assert.deepEqual(diagnostic, { format: 'json', state: 'incomplete', terminal: true, malformed: false, limitExceeded: false, events: 0, status: 'incomplete', incompleteReason: reason });
+    const missing = observeDiagnostics(JSON.stringify({ status: 'incomplete', incomplete_details: { reason } }));
+    assert.deepEqual(missing.observation, { state: 'incomplete', malformed: false, limitExceeded: false });
+    assert.equal(missing.diagnostic.incompleteReason, reason);
+  }
+});
+test('nested Responses SSE diagnostics survive every UTF-8 byte split and EOF framing', () => {
+  for (const reason of ['max_output_tokens', 'content_filter'] as const) {
+    const text = frame('response.created', { response: { status: 'queued' } }, '\r\n')
+      + frame('response.incomplete', { response: { status: 'incomplete', incomplete_details: { reason }, output: [{ text: '🧠你好秘密' }] } }, '\r\n').trimEnd();
+    const { observation, diagnostic } = observeDiagnostics(text, 'openai-responses', 'text/event-stream', 1);
+    assert.deepEqual(observation, { state: 'incomplete', malformed: false, limitExceeded: false });
+    assert.deepEqual(diagnostic, { format: 'sse', state: 'incomplete', terminal: true, malformed: false, limitExceeded: false, events: 2, firstEvent: 'response.created', lastEvent: 'response.incomplete', status: 'incomplete', incompleteReason: reason });
+    assert.doesNotMatch(JSON.stringify(diagnostic), /秘密|你好|🧠/u);
+  }
+});
+test('completed diagnostics do not infer token exhaustion from request-like budget fields', () => {
+  const { observation, diagnostic } = observeDiagnostics(JSON.stringify({ status: 'completed', max_output_tokens: 8192, output: [{ text: 'private-output' }], usage: { input_tokens: 4, output_tokens: 0 } }), 'openai-responses', undefined, 1);
+  assert.deepEqual(observation, { sample: { ...sample(4, 0, 0, false), output: 0 }, state: 'complete', malformed: false, limitExceeded: false });
+  assert.deepEqual(diagnostic, { format: 'json', state: 'complete', terminal: true, malformed: false, limitExceeded: false, events: 0, status: 'completed' });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private-output|max_output_tokens/);
+});
+test('unknown event names, status and reasons emit only other, never secret-like strings', () => {
+  const secret = 'sk-' + 'fake-private-test-marker', text = frame(secret, {
+    response: { status: secret, incomplete_details: { reason: secret }, id: secret, output: [{ text: secret }] },
+    headers: { authorization: secret }, request: { prompt: secret }, id: secret,
+  });
+  const { observation, diagnostic } = observeDiagnostics(text, 'openai-responses', 'text/event-stream', 1);
+  assert.deepEqual(observation, { state: 'incomplete', malformed: false, limitExceeded: false });
+  assert.deepEqual(diagnostic, { format: 'sse', state: 'incomplete', terminal: false, malformed: false, limitExceeded: false, events: 1, firstEvent: 'other', lastEvent: 'other', status: 'other', incompleteReason: 'other' });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /sk-|secret|authorization|prompt|output|headers|request|id/);
+  assert.equal(JSON.stringify(diagnostic).includes(secret), false);
+  const long = observeDiagnostics(JSON.stringify({ status: secret.repeat(100), incomplete_details: { reason: secret.repeat(100) } }));
+  assert.equal(long.diagnostic.status, 'other'); assert.equal(long.diagnostic.incompleteReason, 'other');
+  assert.doesNotMatch(JSON.stringify(long.diagnostic), /sk-|secret/);
+});
+test('diagnostic enum mapping is exact for statuses and non-string or unknown reasons', () => {
+  for (const status of ['queued', 'in_progress', 'completed', 'incomplete', 'failed', 'cancelled'] as const) {
+    assert.equal(observeDiagnostics(JSON.stringify({ status })).diagnostic.status, status);
+  }
+  for (const value of [null, false, 17, {}, [], 'max_output_tokens ', 'CONTENT_FILTER', 'private-secret']) {
+    const { diagnostic } = observeDiagnostics(JSON.stringify({ status: value, incomplete_details: { reason: value } }));
+    assert.equal(diagnostic.status, 'other'); assert.equal(diagnostic.incompleteReason, 'other');
+    assert.doesNotMatch(JSON.stringify(diagnostic), /private-secret|CONTENT_FILTER|max_output_tokens /);
+  }
+});
+test('event diagnostics use an exact protocol allowlist and fall back only to root type', () => {
+  const known = observeDiagnostics('data: ' + JSON.stringify({ type: 'response.in_progress' }) + '\n\n', 'openai-responses', 'text/event-stream');
+  assert.equal(known.diagnostic.firstEvent, 'response.in_progress');
+  for (const type of ['response.completed.private-secret', 'Response.Completed', 'response.completed ', 'message_stop']) {
+    assert.equal(observeDiagnostics(frame(type), 'openai-responses', 'text/event-stream').diagnostic.firstEvent, 'other');
+  }
+  const wrongProtocol = observeDiagnostics(frame('response.output_text.delta'), 'anthropic-messages', 'text/event-stream');
+  assert.equal(wrongProtocol.diagnostic.firstEvent, 'other');
+  const nestedType = observeDiagnostics('data: ' + JSON.stringify({ response: { type: 'response.completed' } }) + '\n\n', 'openai-responses', 'text/event-stream');
+  assert.equal(nestedType.diagnostic.firstEvent, 'other');
+  const header = observeDiagnostics('event: private-secret\ndata: {"type":"response.completed"}\n\n', 'openai-responses', 'text/event-stream');
+  assert.equal(header.diagnostic.firstEvent, 'other'); assert.equal(header.observation.state, 'complete');
+});
+test('SSE DONE is diagnostic done while the legacy Chat finish shape stays unchanged', () => {
+  const text = 'data: {"choices":[{"delta":{"content":"private-output"}}]}\n\ndata: [DONE]\n\n';
+  const { observation, diagnostic } = observeDiagnostics(text, 'openai-chat-completions', undefined, 1);
+  assert.deepEqual(observation, { state: 'complete', malformed: false, limitExceeded: false });
+  assert.deepEqual(diagnostic, { format: 'sse', state: 'complete', terminal: true, malformed: false, limitExceeded: false, events: 2, firstEvent: 'other', lastEvent: 'done' });
+});
+test('diagnostics preserve terminal-free EOF semantics including Gemini completion', () => {
+  const response = observeDiagnostics(frame('response.created', { response: { status: 'in_progress' } }), 'openai-responses', 'text/event-stream');
+  assert.deepEqual(response.diagnostic, { format: 'sse', state: 'incomplete', terminal: false, malformed: false, limitExceeded: false, events: 1, firstEvent: 'response.created', lastEvent: 'response.created', status: 'in_progress' });
+  const gemini = observeDiagnostics('data: {"response":{"usageMetadata":{"promptTokenCount":0}}}\n\n', 'gemini-generate-content', 'text/event-stream');
+  assert.deepEqual(gemini.observation, { sample: sample(0, 0, 0, false), state: 'complete', malformed: false, limitExceeded: false });
+  assert.equal(gemini.diagnostic.state, 'complete'); assert.equal(gemini.diagnostic.terminal, false);
+});
+test('diagnostics are passive cloned snapshots and never add fields to finish output', () => {
+  const collector = new UsageCollector('openai-responses');
+  assert.deepEqual(collector.diagnostics(), { format: 'unknown', state: 'incomplete', terminal: false, malformed: false, limitExceeded: false, events: 0 });
+  collector.push(encoder.encode('{"status":"completed"}'));
+  assert.equal(collector.diagnostics().state, 'incomplete'); assert.equal(collector.diagnostics().terminal, false);
+  const expected = { state: 'complete', malformed: false, limitExceeded: false };
+  assert.deepEqual(collector.finish(), expected);
+  const before = collector.diagnostics(), copy = collector.diagnostics();
+  assert.notEqual(copy, before); copy.events = 99; copy.status = 'failed'; copy.firstEvent = 'private-secret';
+  collector.push(encoder.encode('bad trailing bytes'));
+  assert.deepEqual(collector.diagnostics(), before); assert.deepEqual(collector.finish(), expected);
+});
+test('diagnostics after finish include pending UTF-8 decoder failures and malformed empty bodies', () => {
+  const collector = new UsageCollector('openai-responses', 'application/json');
+  collector.push(encoder.encode('{"status":"completed"}')); collector.push(Uint8Array.of(0xe4));
+  assert.equal(collector.diagnostics().malformed, false);
+  const observation = collector.finish(); assert.equal(observation.malformed, true);
+  assert.deepEqual(collector.diagnostics(), { format: 'json', state: observation.state, terminal: true, malformed: true, limitExceeded: false, events: 0, status: 'completed' });
+  const empty = observeDiagnostics('');
+  assert.deepEqual(empty.observation, { state: 'incomplete', malformed: true, limitExceeded: false });
+  assert.equal(empty.diagnostic.format, 'unknown'); assert.equal(empty.diagnostic.malformed, true);
+});
+test('diagnostics count bounded malformed and limited SSE frames without retaining their content', () => {
+  const text = 'event: private-secret\ndata: {oops}\n\n'
+    + frame('response.output_text.delta', { delta: 'x'.repeat(1024 * 1024) })
+    + frame('response.completed', { response: { status: 'completed' } });
+  const { observation, diagnostic } = observeDiagnostics(text, 'openai-responses', 'text/event-stream', 8191);
+  assert.deepEqual(observation, { state: 'complete', malformed: true, limitExceeded: true });
+  assert.deepEqual(diagnostic, { format: 'sse', state: 'complete', terminal: true, malformed: true, limitExceeded: true, events: 3, firstEvent: 'other', lastEvent: 'response.completed', status: 'completed' });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private-secret|oops|xxx/);
+  const collector = new UsageCollector('openai-responses', 'text/event-stream');
+  const bounded = collector as unknown as { eventCount: number }; bounded.eventCount = Number.MAX_SAFE_INTEGER;
+  collector.push(encoder.encode(frame('response.created'))); collector.finish();
+  assert.equal(collector.diagnostics().events, Number.MAX_SAFE_INTEGER);
+});
+test('diagnostic metadata uses selected envelope paths and duplicate-property replacement', () => {
+  const ignored = observeDiagnostics(JSON.stringify({ 'response.status': 'private-secret', 'incomplete_details.reason': 'private-secret', output: [{ status: 'failed', incomplete_details: { reason: 'max_output_tokens' } }] }));
+  assert.equal(ignored.diagnostic.status, undefined); assert.equal(ignored.diagnostic.incompleteReason, undefined);
+  const replaced = observeDiagnostics('{"status":"completed","incomplete_details":{"reason":"max_output_tokens"},"incomplete_details":{}}');
+  assert.equal(replaced.diagnostic.status, 'completed'); assert.equal(replaced.diagnostic.incompleteReason, undefined);
+});

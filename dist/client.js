@@ -362,7 +362,7 @@ exports.COUNTER_KEYS = ['requests', 'success', 'failed', 'cancelled', 'incomplet
 const POINT_KEYS = ['requests', 'promptTokens', 'knownPromptTokens', 'cachedTokens', 'writtenTokens', 'outputTokens'];
 const MAX_HOURLY = 48;
 const HOUR_MS = 3600000;
-const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions'];
+const PROTOCOLS = ['anthropic-messages', 'openai-responses', 'openai-chat-completions', 'gemini-generate-content'];
 const CHANGES = ['cold', 'model', 'profile', 'protocol', 'endpoint', 'cache-key', 'system', 'tools', 'parameters', 'history', 'append', 'unchanged', 'unknown'];
 const OUTCOMES = ['success', 'http-error', 'stream-error', 'cancelled', 'incomplete'];
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -1185,10 +1185,10 @@ const types_js_1 = require("../types.js");
 const cache_model_js_1 = require("./cache-model.js");
 exports.EDITABLE_OVERRIDE_KEYS = [
     'version', 'runtimeVersion', 'sdkVersion', 'beta', 'identity', 'originator',
-    'metadataFormat', 'extraHeaders', 'os', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens',
+    'metadataFormat', 'extraHeaders', 'os', 'osVersion', 'terminal', 'arch', 'cl', 'thinking', 'projectId', 'xClient', 'aim', 'path', 'format', 'maxOutputTokens',
 ];
-const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'arch', 'cl', 'projectId', 'xClient', 'aim'];
-const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator'];
+const TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'identity', 'originator', 'os', 'osVersion', 'terminal', 'arch', 'cl', 'projectId', 'xClient', 'aim'];
+const HEADER_TEXT_OVERRIDES = ['version', 'runtimeVersion', 'sdkVersion', 'originator', 'osVersion', 'terminal'];
 const PRIVATE_KEY = /authorization|cookie|apikey|token|password|secret|credential|accountid|deviceid|sessionid|requestid|userid/i;
 // Match the host identity-header contract; request/session IDs are editable but still redacted in listener entries.
 const CLIENT_IDENTITY_HEADER = /^(user-agent|originator|anthropic-(version|beta|client)|x-app|x-stainless-[a-z-]+|x-(claude-code-session-id|client-request-id|codex-[a-z-]+)|session_id|openai-client|x-goog-[a-z-]+|client-metadata)$/i;
@@ -1241,6 +1241,9 @@ function visibleOverrides(overrides) {
         result.thinking = overrides.thinking;
     if (typeof overrides.instructions === 'string')
         result.instructions = overrides.instructions;
+    if (typeof overrides.maxOutputTokens === 'number' && Number.isInteger(overrides.maxOutputTokens)
+        && overrides.maxOutputTokens >= 1 && overrides.maxOutputTokens <= 262144)
+        result.maxOutputTokens = overrides.maxOutputTokens;
     if (overrides.extraHeaders && isObject(overrides.extraHeaders)) {
         result.extraHeaders = Object.fromEntries(Object.entries(overrides.extraHeaders)
             .filter(([key, value]) => editableIdentityHeader(key) && typeof value === 'string' && value.length <= 4096 && !/[\r\n]/.test(value))
@@ -1474,6 +1477,8 @@ function parseOverrides(text, instructions) {
         if (HEADER_TEXT_OVERRIDES.includes(key) && (/[\r\n]/.test(value) || value.length > 512)) {
             throw new DraftValidationError(key + ' 应为单行版本或客户端标识。');
         }
+        if ((key === 'osVersion' || key === 'terminal') && (value.length > 200 || /[\r\n\0]/.test(value)))
+            throw new DraftValidationError(key + ' 应为不超过 200 字符的单行文本。');
         result[key] = key === 'identity' ? value : value.trim();
     }
     if (input.beta !== undefined) {
@@ -2216,7 +2221,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.API_PATH = exports.SETTINGS_NS = exports.PLUGIN_VERSION = exports.PLUGIN_NAME = void 0;
 exports.PLUGIN_NAME = 'dsh-mimic';
 /** Build replaces this marker with package.json version; the test suite asserts they match. */
-exports.PLUGIN_VERSION = '0.7.1';
+exports.PLUGIN_VERSION = '0.8.0';
 exports.SETTINGS_NS = 'dsh-mimic';
 exports.API_PATH = '/dsh-mimic/api';
 /** RPC: state {}; save {providerId,rule,revision}; listener {enabled,revision}; logs {}; clear {}. */

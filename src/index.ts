@@ -10,6 +10,7 @@ import { ProviderLimiter } from './host/limiter.js';
 import { CacheMetrics } from './host/metrics.js';
 import { PrefixDiagnostics } from './host/diagnostics.js';
 import { installTransport } from './host/transport.js';
+import { resolveProviderBaseUrl } from './host/providers.js';
 import type { ConcurrencyStat } from './types.js';
 export const name = PLUGIN_NAME;
 export const inject = ['settings', 'llm', 'webServer'];
@@ -48,7 +49,7 @@ export function apply(ctx: HostContext, options: Options = {}): void {
     child.effect(() => settings.configure({ auto: false }, ctx.fiber));
     child.effect(() => webServer.register({ kind: 'exact', path: API_PATH, handler: createApiHandler(controller) }));
     child.effect(() => {
-      const lease = installTransport(); transport = 'active'; detail = '已接入 llm/stream；只变换选中供应商的生成请求。'; registrations = () => lease.registrations();
+      const lease = installTransport(); transport = 'active'; detail = '已接入 llm/stream；模拟请求由插件直接发送至供应商。'; registrations = () => lease.registrations();
       // { global: true } so the host-context LlmRuntime waterfall reaches this listener; a
       // context-local listener on the injected child never fires for host-emitted streams.
       const stop = child.on('llm/stream', (...args: unknown[]) => {
@@ -68,9 +69,10 @@ export function apply(ctx: HostContext, options: Options = {}): void {
         const factory = (): AsyncIterable<unknown> => rule.client === 'none'
           ? lease.bypass(next)
           : lease.bind({
-            identity: { providerId: request.provider as string, modelId, sessionId: typeof request.sessionId === 'string' ? request.sessionId : randomUUID(), requestId: randomUUID(),
+            identity: { providerId: request.provider as string, modelId, sessionId: typeof request.sessionId === 'string' ? request.sessionId : randomUUID(), requestId: randomUUID(), turnStartedAtUnixMs: Date.now(),
               ...(typeof request.reasoningEffort === 'string' ? { reasoningEffort: request.reasoningEffort } : {}) },
             rule: structuredClone(rule), deviceId: config.identity.deviceId, accountId: config.identity.accountId,
+            baseUrl: resolveProviderBaseUrl(llm, settings, request.provider as string),
             record: (result, context) => listener.record(result, context),
             observe: (result, context) => {
               const ticket = metrics.begin({ providerId: context.identity.providerId,

@@ -8,6 +8,7 @@ import { applyClientEffort, normalizeAdaptiveThinking, toAnthropic, toResponses 
 import { requestModelId, toGemini } from './gemini.js';
 import { clearAnthropicCacheSlots, renameClaudeTools } from './tools.js';
 import { extraEntries, isIdentityHeader, isPrivateHeader } from './overrides.js';
+import { applyCodexTuiHeaders, codexTuiBody } from './codex-tui.js';
 export { ProtocolConversionError } from './json.js';
 // No on-wire marker or helper field. Repeated invocation uses the untouched original snapshot.
 const originals = new WeakMap();
@@ -74,11 +75,11 @@ function canonicalUrl(url, source, target) {
         parsed.searchParams.delete('beta');
     return parsed.toString();
 }
-function headersFor(original, profile, session, request, model) {
+function headersFor(original, profile, session, request, model, tuiTurnMetadata) {
     const headers = new Headers(original);
     for (const name of [...headers.keys()]) {
         // Preserve configured provider credentials even under an SDK-family prefix.
-        if (isIdentityHeader(name) && !isPrivateHeader(name))
+        if (isIdentityHeader(name, profile.id) && !isPrivateHeader(name))
             headers.delete(name);
     }
     headers.delete('content-length');
@@ -112,16 +113,23 @@ function headersFor(original, profile, session, request, model) {
     }
     else if (profile.client === 'codex') {
         headers.delete('anthropic-version');
-        headers.set('originator', profile.originator);
-        headers.set('user-agent', profile.originator + '/' + profile.version + ' (' + profile.os + ' ' + profile.osVersion + '; ' + profile.arch + ') ' + profile.terminal);
-        headers.set('session_id', session);
-        // Codex 0.169 also emits x-codex-* control headers; relays key "official Codex client" off
-        // their presence, so a disguise without one is rejected as a non-Codex client.
-        headers.set('session-id', session);
-        headers.set('thread-id', session);
-        headers.set('x-client-request-id', request);
-        headers.set('x-codex-beta-features', profile.betaFeatures);
-        headers.set('x-codex-window-id', session + ':0');
+        if (profile.wirePolicy === 'tui-0.178') {
+            if (tuiTurnMetadata === undefined)
+                throw new ProtocolConversionError('MISSING_CODEX_TUI_METADATA', 'TUI headers require canonical turn metadata');
+            applyCodexTuiHeaders(headers, profile, session, tuiTurnMetadata);
+        }
+        else {
+            headers.set('originator', profile.originator);
+            headers.set('user-agent', profile.originator + '/' + profile.version + ' (' + profile.os + ' ' + profile.osVersion + '; ' + profile.arch + ') ' + profile.terminal);
+            headers.set('session_id', session);
+            // Preserve the historical compatibility tuple. Its acceptance by a past relay
+            // does not establish every relay's current client admission requirements.
+            headers.set('session-id', session);
+            headers.set('thread-id', session);
+            headers.set('x-client-request-id', request);
+            headers.set('x-codex-beta-features', profile.betaFeatures);
+            headers.set('x-codex-window-id', session + ':0');
+        }
     }
     else {
         // Antigravity (agy CLI) identity: googleapis consumer User-Agent fingerprint plus
@@ -136,7 +144,7 @@ function headersFor(original, profile, session, request, model) {
     // Allow-listed identity names assert canonical values to prevent UA/SDK/runtime/beta/
     // session drift; any other non-private HTTP token header is applied verbatim as a
     // custom wire header. Private credential headers never reach the wire.
-    applyExtraHeaders(headers, profile.extraHeaders);
+    applyExtraHeaders(headers, profile.extraHeaders, profile.id);
     return headers;
 }
 function claudeBody(body, profile, ids, effort) {
@@ -200,6 +208,14 @@ function claudeBody(body, profile, ids, effort) {
     return renameClaudeTools(body);
 }
 function codexBody(body, profile, context, session) {
+    // toResponses has already selected the source-protocol budget. Never raise it or repair invalid source values.
+    if (profile.maxOutputTokens !== undefined) {
+        const max = body.max_output_tokens;
+        if (max === undefined)
+            body.max_output_tokens = profile.maxOutputTokens;
+        else if (typeof max === 'number' && Number.isSafeInteger(max) && max >= 0)
+            body.max_output_tokens = Math.min(max, profile.maxOutputTokens);
+    }
     const originalInstructions = body.instructions, legacyInstructions = body.base_instructions;
     if (originalInstructions !== undefined && originalInstructions !== null && typeof originalInstructions !== 'string')
         throw new ProtocolConversionError('INVALID_INSTRUCTIONS', 'Responses instructions must be text');
@@ -250,6 +266,7 @@ export function transformRequest(input, context) {
     session = uuid(context.identity.sessionId, 'session');
     request = uuid(context.identity.requestId, 'request');
     let body;
+    let tuiTurnMetadata;
     let toolNames = {};
     if (profile.client === 'claude-code') {
         body = toAnthropic(source.body, source.protocol, profile.maxTokens);
@@ -260,7 +277,10 @@ export function transformRequest(input, context) {
     }
     else if (profile.client === 'codex') {
         body = toResponses(source.body, source.protocol);
-        codexBody(body, profile, context, session);
+        if (profile.wirePolicy === 'tui-0.178')
+            tuiTurnMetadata = codexTuiBody(body, profile, context, session, request);
+        else
+            codexBody(body, profile, context, session);
     }
     else {
         // Antigravity: keep the provider origin, rewrite the path to the v1internal
@@ -279,14 +299,14 @@ export function transformRequest(input, context) {
     else {
         url = canonicalUrl(source.url, source.protocol, target);
     }
-    const headers = headersFor(source.headers, profile, session, request, typeof body.model === 'string' ? body.model : context.identity.modelId);
+    const headers = headersFor(source.headers, profile, session, request, typeof body.model === 'string' ? body.model : context.identity.modelId, tuiTurnMetadata);
     const result = { url, method: source.method, headers, body, changed: true, originalProtocol: source.protocol, targetProtocol: target, toolNames, profile: profile.id };
     originals.set(result, source);
     return result;
 }
-function applyExtraHeaders(headers, value) {
+function applyExtraHeaders(headers, value, profileId) {
     for (const [name, val] of extraEntries(value)) {
-        if (isIdentityHeader(name)) {
+        if (isIdentityHeader(name, profileId)) {
             const expected = headers.get(name);
             if (expected === null)
                 throw new ProtocolConversionError('UNSUPPORTED_IDENTITY_HEADER', 'profile does not generate identity header: ' + name);

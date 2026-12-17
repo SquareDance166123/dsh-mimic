@@ -61,6 +61,32 @@ const MAX_USAGE_CHARS = 64 * 1024;
 const MAX_DEPTH = 128;
 const MAX_KEY_CHARS = 256;
 const MAX_SCALAR_CHARS = 256;
+const MAX_DIAGNOSTIC_EVENTS = Number.MAX_SAFE_INTEGER;
+const safeStatus = (value) => {
+    switch (value) {
+        case 'queued':
+        case 'in_progress':
+        case 'completed':
+        case 'incomplete':
+        case 'failed':
+        case 'cancelled': return value;
+        default: return 'other';
+    }
+};
+const safeIncompleteReason = (value) => value === 'max_output_tokens' || value === 'content_filter' ? value : 'other';
+const diagnosticEvents = {
+    'openai-responses': new Set([
+        'error', 'response.created', 'response.queued', 'response.in_progress', 'response.completed', 'response.incomplete',
+        'response.failed', 'response.cancelled', 'response.error', 'response.output_item.added', 'response.output_item.done',
+        'response.content_part.added', 'response.content_part.done', 'response.output_text.delta', 'response.output_text.done',
+        'response.refusal.delta', 'response.refusal.done', 'response.function_call_arguments.delta', 'response.function_call_arguments.done',
+        'response.reasoning_summary_part.added', 'response.reasoning_summary_part.done',
+        'response.reasoning_summary_text.delta', 'response.reasoning_summary_text.done', 'response.reasoning_text.delta', 'response.reasoning_text.done',
+    ]),
+    'anthropic-messages': new Set(['error', 'ping', 'message_start', 'message_delta', 'message_stop', 'content_block_start', 'content_block_delta', 'content_block_stop']),
+    'openai-chat-completions': new Set(['error']),
+    'gemini-generate-content': new Set(['error']),
+};
 const SPACE = /[\x20\t\r\n]/;
 /** Validates JSON while retaining only bounded usage objects and selected envelope scalars.
  * Content strings, tool inputs and output arrays are scanned and immediately discarded. */
@@ -72,7 +98,10 @@ class JsonProbe {
     stack = [];
     prefixes = new Set();
     usagePaths;
-    scalarPaths = new Set(['type', 'status', 'error', 'response.type', 'response.status', 'response.error']);
+    scalarPaths = new Set([
+        'type', 'status', 'error', 'response.type', 'response.status', 'response.error',
+        'incomplete_details.reason', 'response.incomplete_details.reason',
+    ]);
     root = 'value';
     token;
     stringKind = 'value';
@@ -116,8 +145,10 @@ class JsonProbe {
     }
     scalar(path, value) {
         const key = this.pathKey(path);
-        if (key !== undefined && this.scalarPaths.has(key))
-            this.metadata.set(key, value);
+        if (key !== undefined && this.scalarPaths.has(key)) {
+            // Reasons are diagnostics-only: retain a fixed enum, never an upstream string.
+            this.metadata.set(key, key.endsWith('incomplete_details.reason') ? safeIncompleteReason(value) : value);
+        }
     }
     completeValue() {
         const parent = this.stack[this.stack.length - 1];
@@ -145,7 +176,7 @@ class JsonProbe {
                 return;
             }
             if (key !== undefined && this.scalarPaths.has(key))
-                this.metadata.set(key, true);
+                this.scalar(path, true);
             if (char === '{' && key !== undefined && this.usagePaths.has(key) && !this.capture) {
                 this.capture = { path: key, depth: this.stack.length + 1, text: '{', exceeded: false };
             }
@@ -463,6 +494,11 @@ export class UsageCollector {
     limitExceeded = false;
     decodeFailed = false;
     ended;
+    eventCount = 0;
+    firstEvent;
+    lastEvent;
+    responseStatus;
+    incompleteReason;
     constructor(protocol, contentType) {
         this.protocol = protocol;
         if (contentType?.toLowerCase().includes('text/event-stream'))
@@ -479,6 +515,11 @@ export class UsageCollector {
     }
     status(probe, name = '', json = false) {
         const type = probe.metadata.get('type'), status = probe.metadata.get('response.status') ?? probe.metadata.get('status');
+        if (probe.metadata.has('response.status') || probe.metadata.has('status'))
+            this.responseStatus = safeStatus(status);
+        const reason = probe.metadata.get('response.incomplete_details.reason') ?? probe.metadata.get('incomplete_details.reason');
+        if (probe.metadata.has('response.incomplete_details.reason') || probe.metadata.has('incomplete_details.reason'))
+            this.incompleteReason = safeIncompleteReason(reason);
         if (json || ['failed', 'cancelled', 'incomplete'].includes(String(status))
             || ['error', 'response.error', 'response.failed', 'response.cancelled', 'response.incomplete', 'response.completed', 'message_stop'].includes(String(type))
             || ['error', 'response.error', 'response.failed', 'response.cancelled', 'response.incomplete', 'response.completed', 'message_stop'].includes(name)
@@ -499,12 +540,21 @@ export class UsageCollector {
         for (const value of probe.usages.values())
             this.merged = { ...this.merged, ...readUsage(value, this.protocol) };
     }
+    recordEvent(value, done = false) {
+        // Saturate the counter and retain only two allowlisted names, never an event log.
+        this.eventCount = Math.min(MAX_DIAGNOSTIC_EVENTS, this.eventCount + 1);
+        const name = done ? 'done' : typeof value === 'string' && diagnosticEvents[this.protocol].has(value) ? value : 'other';
+        this.firstEvent ??= name;
+        this.lastEvent = name;
+    }
     event(event) {
+        const done = event.short?.trim() === '[DONE]';
+        this.recordEvent(event.event || event.json.metadata.get('type'), done && !event.exceeded);
         if (event.exceeded) {
             this.limitExceeded = true;
             return;
         }
-        if (event.short?.trim() === '[DONE]') {
+        if (done) {
             this.terminated = true;
             if (this.protocol === 'openai-chat-completions' && this.state !== 'failed' && this.state !== 'cancelled')
                 this.state = 'complete';
@@ -557,6 +607,18 @@ export class UsageCollector {
         // Output follows the same last-snapshot-wins merge: Claude message_delta overrides message_start, Responses/Chat take the terminal usage.
         return { prompt, cached: usage.cached ?? 0, written: usage.cacheWrite ?? 0, cacheReported: own(usage, 'cached'),
             ...(count(usage.output) !== undefined ? { output: usage.output } : {}) };
+    }
+    /** Passive compact snapshot: no body samples, raw strings or mutable internal references. */
+    diagnostics() {
+        return {
+            format: this.mode ?? 'unknown', state: this.state, terminal: this.terminated,
+            malformed: this.malformed || !!this.json?.malformed, limitExceeded: this.limitExceeded || !!this.json?.limitExceeded,
+            events: this.eventCount,
+            ...(this.firstEvent !== undefined ? { firstEvent: this.firstEvent } : {}),
+            ...(this.lastEvent !== undefined ? { lastEvent: this.lastEvent } : {}),
+            ...(this.responseStatus !== undefined ? { status: this.responseStatus } : {}),
+            ...(this.incompleteReason !== undefined ? { incompleteReason: this.incompleteReason } : {}),
+        };
     }
     finish() {
         if (this.ended)

@@ -1,4 +1,4 @@
-import type { WireProtocol } from '../types.js';
+import type { ResponseDiagnostic, WireProtocol } from '../types.js';
 
 export interface UsageSample {
   prompt: number; cached: number; written: number; cacheReported: boolean;
@@ -64,6 +64,29 @@ const MAX_USAGE_CHARS = 64 * 1024;
 const MAX_DEPTH = 128;
 const MAX_KEY_CHARS = 256;
 const MAX_SCALAR_CHARS = 256;
+const MAX_DIAGNOSTIC_EVENTS = Number.MAX_SAFE_INTEGER;
+type ResponseStatus = NonNullable<ResponseDiagnostic['status']>;
+type IncompleteReason = NonNullable<ResponseDiagnostic['incompleteReason']>;
+const safeStatus = (value: unknown): ResponseStatus => {
+  switch (value) {
+    case 'queued': case 'in_progress': case 'completed': case 'incomplete': case 'failed': case 'cancelled': return value;
+    default: return 'other';
+  }
+};
+const safeIncompleteReason = (value: unknown): IncompleteReason => value === 'max_output_tokens' || value === 'content_filter' ? value : 'other';
+const diagnosticEvents: Record<WireProtocol, ReadonlySet<string>> = {
+  'openai-responses': new Set([
+    'error', 'response.created', 'response.queued', 'response.in_progress', 'response.completed', 'response.incomplete',
+    'response.failed', 'response.cancelled', 'response.error', 'response.output_item.added', 'response.output_item.done',
+    'response.content_part.added', 'response.content_part.done', 'response.output_text.delta', 'response.output_text.done',
+    'response.refusal.delta', 'response.refusal.done', 'response.function_call_arguments.delta', 'response.function_call_arguments.done',
+    'response.reasoning_summary_part.added', 'response.reasoning_summary_part.done',
+    'response.reasoning_summary_text.delta', 'response.reasoning_summary_text.done', 'response.reasoning_text.delta', 'response.reasoning_text.done',
+  ]),
+  'anthropic-messages': new Set(['error', 'ping', 'message_start', 'message_delta', 'message_stop', 'content_block_start', 'content_block_delta', 'content_block_stop']),
+  'openai-chat-completions': new Set(['error']),
+  'gemini-generate-content': new Set(['error']),
+};
 const SPACE = /[\x20\t\r\n]/;
 type Path = string[] | undefined;
 type Frame = { kind: 'object' | 'array'; state: 'keyOrEnd' | 'key' | 'colon' | 'value' | 'valueOrEnd' | 'commaOrEnd'; path: Path; key?: string };
@@ -79,7 +102,10 @@ class JsonProbe {
   private readonly stack: Frame[] = [];
   private readonly prefixes = new Set<string>();
   private readonly usagePaths: Set<string>;
-  private readonly scalarPaths = new Set(['type', 'status', 'error', 'response.type', 'response.status', 'response.error']);
+  private readonly scalarPaths = new Set([
+    'type', 'status', 'error', 'response.type', 'response.status', 'response.error',
+    'incomplete_details.reason', 'response.incomplete_details.reason',
+  ]);
   private root: 'value' | 'done' = 'value';
   private token: 'string' | 'primitive' | undefined;
   private stringKind: 'key' | 'value' = 'value';
@@ -115,7 +141,10 @@ class JsonProbe {
   }
   private scalar(path: Path, value: unknown): void {
     const key = this.pathKey(path);
-    if (key !== undefined && this.scalarPaths.has(key)) this.metadata.set(key, value);
+    if (key !== undefined && this.scalarPaths.has(key)) {
+      // Reasons are diagnostics-only: retain a fixed enum, never an upstream string.
+      this.metadata.set(key, key.endsWith('incomplete_details.reason') ? safeIncompleteReason(value) : value);
+    }
   }
   private completeValue(): void {
     const parent = this.stack[this.stack.length - 1];
@@ -131,7 +160,7 @@ class JsonProbe {
     }
     if (char === '{' || char === '[') {
       if (this.stack.length >= MAX_DEPTH) { this.limited(); return; }
-      if (key !== undefined && this.scalarPaths.has(key)) this.metadata.set(key, true);
+      if (key !== undefined && this.scalarPaths.has(key)) this.scalar(path, true);
       if (char === '{' && key !== undefined && this.usagePaths.has(key) && !this.capture) {
         this.capture = { path: key, depth: this.stack.length + 1, text: '{', exceeded: false };
       }
@@ -307,6 +336,11 @@ export class UsageCollector {
   private limitExceeded = false;
   private decodeFailed = false;
   private ended: UsageObservation | undefined;
+  private eventCount = 0;
+  private firstEvent: string | undefined;
+  private lastEvent: string | undefined;
+  private responseStatus: ResponseDiagnostic['status'];
+  private incompleteReason: ResponseDiagnostic['incompleteReason'];
   constructor(private readonly protocol: WireProtocol, contentType?: string) {
     if (contentType?.toLowerCase().includes('text/event-stream')) this.select('sse');
     else if (contentType?.toLowerCase().includes('json')) this.select('json');
@@ -318,6 +352,9 @@ export class UsageCollector {
   }
   private status(probe: JsonProbe, name = '', json = false): void {
     const type = probe.metadata.get('type'), status = probe.metadata.get('response.status') ?? probe.metadata.get('status');
+    if (probe.metadata.has('response.status') || probe.metadata.has('status')) this.responseStatus = safeStatus(status);
+    const reason = probe.metadata.get('response.incomplete_details.reason') ?? probe.metadata.get('incomplete_details.reason');
+    if (probe.metadata.has('response.incomplete_details.reason') || probe.metadata.has('incomplete_details.reason')) this.incompleteReason = safeIncompleteReason(reason);
     if (json || ['failed', 'cancelled', 'incomplete'].includes(String(status))
       || ['error', 'response.error', 'response.failed', 'response.cancelled', 'response.incomplete', 'response.completed', 'message_stop'].includes(String(type))
       || ['error', 'response.error', 'response.failed', 'response.cancelled', 'response.incomplete', 'response.completed', 'message_stop'].includes(name)
@@ -332,9 +369,17 @@ export class UsageCollector {
   private absorb(probe: JsonProbe): void {
     for (const value of probe.usages.values()) this.merged = { ...this.merged, ...readUsage(value, this.protocol) };
   }
+  private recordEvent(value: unknown, done = false): void {
+    // Saturate the counter and retain only two allowlisted names, never an event log.
+    this.eventCount = Math.min(MAX_DIAGNOSTIC_EVENTS, this.eventCount + 1);
+    const name = done ? 'done' : typeof value === 'string' && diagnosticEvents[this.protocol].has(value) ? value : 'other';
+    this.firstEvent ??= name; this.lastEvent = name;
+  }
   private event(event: EventProbe): void {
+    const done = event.short?.trim() === '[DONE]';
+    this.recordEvent(event.event || event.json.metadata.get('type'), done && !event.exceeded);
     if (event.exceeded) { this.limitExceeded = true; return; }
-    if (event.short?.trim() === '[DONE]') {
+    if (done) {
       this.terminated = true;
       if (this.protocol === 'openai-chat-completions' && this.state !== 'failed' && this.state !== 'cancelled') this.state = 'complete';
       return;
@@ -367,6 +412,18 @@ export class UsageCollector {
     // Output follows the same last-snapshot-wins merge: Claude message_delta overrides message_start, Responses/Chat take the terminal usage.
     return { prompt, cached: usage.cached ?? 0, written: usage.cacheWrite ?? 0, cacheReported: own(usage, 'cached'),
       ...(count(usage.output) !== undefined ? { output: usage.output } : {}) };
+  }
+  /** Passive compact snapshot: no body samples, raw strings or mutable internal references. */
+  diagnostics(): ResponseDiagnostic {
+    return {
+      format: this.mode ?? 'unknown', state: this.state, terminal: this.terminated,
+      malformed: this.malformed || !!this.json?.malformed, limitExceeded: this.limitExceeded || !!this.json?.limitExceeded,
+      events: this.eventCount,
+      ...(this.firstEvent !== undefined ? { firstEvent: this.firstEvent } : {}),
+      ...(this.lastEvent !== undefined ? { lastEvent: this.lastEvent } : {}),
+      ...(this.responseStatus !== undefined ? { status: this.responseStatus } : {}),
+      ...(this.incompleteReason !== undefined ? { incompleteReason: this.incompleteReason } : {}),
+    };
   }
   finish(): UsageObservation {
     if (this.ended) return { ...this.ended, ...(this.ended.sample ? { sample: { ...this.ended.sample } } : {}) };

@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { defaultConfig, ConfigStore, MAX_PROVIDERS, publicConfig, validateRule, RpcError } from '../src/host/config.js';
 import { PanelController, createApiHandler } from '../src/host/api.js';
 import { discoverProviders } from '../src/host/providers.js';
-import { RequestListener } from '../src/host/listener.js';
+import { RequestListener, summarizeBody } from '../src/host/listener.js';
 import { installTransport, detectProtocol } from '../src/host/transport.js';
 import { ProviderLimiter } from '../src/host/limiter.js';
 import { CacheMetrics, extractUsage } from '../src/host/metrics.js';
@@ -52,8 +52,8 @@ const anthropicReply: JsonObject = { id: 'msg_fixture', type: 'message', role: '
 const responsesReply: JsonObject = { id: 'resp_fixture', object: 'response', status: 'completed', model: 'model-b', output: [{ id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'responses-ok', annotations: [] }] }], usage: { input_tokens: 9, output_tokens: 2, total_tokens: 11 } };
 const chatReply: JsonObject = { id: 'chat_fixture', object: 'chat.completion', model: 'model-native', choices: [{ index: 0, message: { role: 'assistant', content: 'native-ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 9, completion_tokens: 2, total_tokens: 11 } };
 const jsonResponse = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
-async function withTransport(fn: (lease: TransportLease) => Promise<void>, fixture: typeof fetch): Promise<void> {
-  const original = globalThis.fetch; globalThis.fetch = fixture; const lease = installTransport();
+async function withTransport(fn: (lease: TransportLease) => Promise<void>, fixture: typeof fetch, hostFixture: typeof fetch = fixture): Promise<void> {
+  const original = globalThis.fetch; globalThis.fetch = hostFixture; const lease = installTransport(fixture);
   try { await fn(lease); } finally { lease.release(); globalThis.fetch = original; }
 }
 async function values<T>(iterable: AsyncIterable<T>): Promise<T[]> { const out: T[] = []; for await (const x of iterable) out.push(x); return out; }
@@ -63,6 +63,34 @@ async function serve(handler: (req: IncomingMessage, res: ServerResponse) => voi
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   return { server, base: 'http://127.0.0.1:' + address.port, close: () => new Promise<void>((resolve, reject) => { server.closeAllConnections(); server.close(error => error ? reject(error) : resolve()); }) };
 }
+
+test('observed Codex TUI chooses native egress while legacy profiles and unscoped calls stay unchanged', async () => {
+  const original = globalThis.fetch; let nodeCalls = 0, nativeCalls = 0, hostCalls = 0;
+  globalThis.fetch = (async () => { hostCalls++; return jsonResponse(responsesReply); }) as typeof fetch;
+  const lease = installTransport((async () => { nodeCalls++; return jsonResponse(responsesReply); }) as typeof fetch,
+    (async (_url, init) => { nativeCalls++; assert.equal(new Headers(init?.headers).get('originator'),'codex-tui'); return jsonResponse(responsesReply); }) as typeof fetch);
+  try {
+    for (const profile of ['codex-tui/0.178.0','codex-cli/0.107.0']) {
+      const s = scope('a','codex'); s.rule.profile = profile;
+      const response = await lease.run(s, () => fetch('https://fixture.invalid/v1/responses',{method:'POST',body:JSON.stringify({model:'model-a',input:'fixture'})}));
+      await response.text();
+    }
+    await (await fetch('https://fixture.invalid/v1/responses',{method:'POST',body:'{}'})).text();
+    assert.deepEqual({nodeCalls,nativeCalls,hostCalls},{nodeCalls:1,nativeCalls:1,hostCalls:1});
+  } finally { lease.release(); globalThis.fetch = original; }
+});
+test('observed Codex TUI native failure is not retried through Node or the host sender', async () => {
+  const original = globalThis.fetch; let nodeCalls = 0, nativeCalls = 0; const expected = Object.assign(new Error('native fixture failure'),{code:'NATIVE_FIXTURE_ERROR'});
+  const lease = installTransport((async () => { nodeCalls++; return jsonResponse(responsesReply); }) as typeof fetch, (async () => { nativeCalls++; throw expected; }) as typeof fetch);
+  try { const s = scope('a','codex'); s.rule.profile = 'codex-tui/0.178.0';
+    await assert.rejects(lease.run(s, () => fetch('https://fixture.invalid/v1/responses',{method:'POST',body:JSON.stringify({model:'model-a',input:'fixture'})})), error => error === expected);
+    assert.equal(nativeCalls,1); assert.equal(nodeCalls,0);
+  } finally { lease.release(); globalThis.fetch = original; }
+});
+test('Codex TUI OS and terminal overrides survive host normalization', () => {
+  const rule = validateRule({client:'codex',profile:'codex-tui/0.178.0',overrides:{osVersion:'10.0.28000',terminal:'unknown'}});
+  assert.deepEqual(rule.overrides,{osVersion:'10.0.28000',terminal:'unknown'});
+});
 
 test('default identity is stable and independent; public view masks private identity and connection', () => {
   const cfg = defaultConfig(); cfg.providers.a = { client: 'claude-code', baseUrl: 'https://fixture.invalid/v1?token=secret-query', overrides: { accountId: cfg.identity.accountId, deviceId: cfg.identity.deviceId } };
@@ -102,6 +130,31 @@ test('readonly settings and missing namespace produce actionable errors without 
   await assert.rejects(store.saveProvider('a', { client: 'codex' }, 0), (e: unknown) => e instanceof RpcError && e.code === 'SETTINGS_NOT_READY');
   assert.equal(settings.writes.length, 0);
 });
+test('Codex output cap is opt-in and host validation rejects invalid overrides', () => {
+  assert.equal(validateRule({ client: 'codex' }).overrides?.maxOutputTokens, undefined);
+  for (const cap of [1, 4096, 262144]) assert.equal(validateRule({ client: 'codex', overrides: { maxOutputTokens: cap } }).overrides?.maxOutputTokens, cap);
+  for (const cap of [0, -1, 1.5, 262145, '4096', null, true]) assert.throws(() => validateRule({ client: 'codex', overrides: { maxOutputTokens: cap } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_OVERRIDES');
+});
+
+test('opt-in Codex cap lowers the actual generation request without raising a title budget', async () => {
+  const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 10 });
+  const s = scope('a', 'codex', listener); s.rule.overrides = { maxOutputTokens: 4096 };
+  const sent: { body: JsonObject; authorization: string | null }[] = [];
+  const bodies: JsonObject[] = [{ model: 'model-a', input: 'fixture', max_output_tokens: 128000 }, { model: 'model-a', input: 'fixture', max_output_tokens: 64, reasoning: { effort: 'high' } }];
+  const before = JSON.stringify(bodies);
+  await withTransport(async lease => {
+    for (const body of bodies) {
+      const response = await lease.run(s, () => fetch('https://fixture.invalid/v1/responses', { method: 'POST', headers: { authorization: 'fixture-authorization' }, body: JSON.stringify(body) }));
+      assert.equal(response.status, 200); await response.text();
+    }
+  }, (async (_url, init) => { sent.push({ body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('authorization') }); return jsonResponse(responsesReply); }) as typeof fetch);
+  assert.deepEqual(sent.map(x => x.body.max_output_tokens), [4096, 64]);
+  assert.equal(Object.hasOwn(sent[0].body, 'reasoning'), false); assert.deepEqual(sent[1].body.reasoning, { effort: 'high' });
+  assert.deepEqual(sent.map(x => x.authorization), ['fixture-authorization', 'fixture-authorization']);
+  assert.equal(listener.list()[0].body.max_output_tokens, 64); assert.equal(listener.list()[1].body.max_output_tokens, 4096);
+  assert.equal(JSON.stringify(bodies), before);
+});
+
 test('rule validation rejects identity header credential suffixes and permits legitimate session identities', () => {
   for (const header of ['authorization', 'cookie', 'x-stainless-api-key', 'x-codex-device-id', 'x-codex-access-token', 'x-stainless-authentication']) {
     assert.throws(() => validateRule({ client: 'claude-code', overrides: { extraHeaders: { [header]: 'secret' } } }), (e: unknown) => e instanceof RpcError && e.code === 'INVALID_HEADERS');
@@ -154,6 +207,66 @@ test('enabled non-generation and wrong-base calls bypass body and header access'
   }, (async () => { calls++; return jsonResponse({ ok: true }); }) as typeof fetch);
   assert.equal(calls, 2);
 });
+test('bili generation requests are unwrapped and simulated egress never calls host fetch', async () => {
+  const direct: string[] = [], host: string[] = [], contexts: string[] = [], s = scope();
+  s.baseUrl = 'https://upstream.invalid/v1'; s.record = (_result, context) => { contexts.push(context.identity.url); return undefined; };
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('http://127.0.0.1:9123/bili/https://upstream.invalid/v1/chat/completions?beta=true', { method: 'POST', headers: { authorization: 'fixture-key' }, body: JSON.stringify(chat()) }));
+    await response.text();
+  }, (async (url, init) => { direct.push(String(url)); assert.equal(new Headers(init?.headers).get('authorization'), 'fixture-key'); return jsonResponse(anthropicReply); }) as typeof fetch, (async (url) => { host.push(String(url)); return jsonResponse({}); }) as typeof fetch);
+  assert.deepEqual(direct, ['https://upstream.invalid/v1/messages?beta=true']);
+  assert.deepEqual(contexts, ['https://upstream.invalid/v1/chat/completions?beta=true']); assert.deepEqual(host, []);
+});
+
+test('configured scope base is authoritative over a stale rule base for plain and wrapped input', async () => {
+  const direct: string[] = [], host: string[] = [], s = scope(); s.baseUrl = 'https://configured.invalid/v1'; s.rule.baseUrl = 'https://stale.invalid/v1';
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('https://configured.invalid/v1/chat/completions', { method: 'POST', body: JSON.stringify(chat()) })); await response.text();
+    await assert.rejects(lease.run(s, () => fetch('http://localhost:9123/bili/https://stale.invalid/v1/chat/completions', { method: 'POST', headers: { authorization: 'fixture-key' }, body: JSON.stringify(chat()) })), (error: unknown) => (error as { code?: string }).code === 'UPSTREAM_URL_MISMATCH');
+  }, (async (url) => { direct.push(String(url)); return jsonResponse(anthropicReply); }) as typeof fetch, (async (url) => { host.push(String(url)); return jsonResponse({}); }) as typeof fetch);
+  assert.deepEqual(direct, ['https://configured.invalid/v1/messages']); assert.deepEqual(host, []);
+});
+
+test('unsafe bili routes reject before either sender receives credentials', async () => {
+  const direct: string[] = [], host: string[] = [], errors: string[] = [];
+  await withTransport(async lease => {
+    const cases = [
+      { url: 'http://localhost:9123/bili/https://attacker.invalid/v1/chat/completions', base: 'https://upstream.invalid/v1', code: 'UPSTREAM_URL_MISMATCH' },
+      { url: 'https://proxy.invalid/bili/https://upstream.invalid/v1/chat/completions', base: 'https://upstream.invalid/v1', code: 'UNSAFE_PROXY_URL' },
+      { url: 'http://localhost:9123/bili/https://upstream.invalid/v1/chat/completions', base: undefined, code: 'UPSTREAM_URL_UNCONFIGURED' },
+      { url: 'http://localhost:9123/bili/https://upstream.invalid/v10/chat/completions', base: 'https://upstream.invalid/v1', code: 'UPSTREAM_URL_MISMATCH' },
+    ];
+    for (const fixture of cases) {
+      const s = scope(); s.baseUrl = fixture.base; s.onError = code => errors.push(code);
+      await assert.rejects(lease.run(s, () => fetch(fixture.url, { method: 'POST', headers: { authorization: 'fixture-key' }, body: JSON.stringify(chat()) })), (error: unknown) => (error as { code?: string }).code === fixture.code);
+    }
+  }, (async (url) => { direct.push(String(url)); return jsonResponse({}); }) as typeof fetch, (async (url) => { host.push(String(url)); return jsonResponse({}); }) as typeof fetch);
+  assert.deepEqual(direct, []); assert.deepEqual(host, []); assert.deepEqual(errors, ['UPSTREAM_URL_MISMATCH', 'UNSAFE_PROXY_URL', 'UPSTREAM_URL_UNCONFIGURED', 'UPSTREAM_URL_MISMATCH']);
+});
+
+test('None, unselected models and non-generation requests keep the exact host fetch path', async () => {
+  const url = 'http://localhost:9123/bili/https://upstream.invalid/v1/chat/completions', direct: string[] = [], host: string[] = [];
+  const none = scope('a', 'none'), unselected = scope(), selected = scope(); unselected.rule.modelIds = ['another-model']; selected.baseUrl = 'https://upstream.invalid/v1';
+  await withTransport(async lease => {
+    await fetch(url, { method: 'POST', body: JSON.stringify(chat()) });
+    await lease.run(none, () => fetch(url, { method: 'POST', body: JSON.stringify(chat()) }));
+    await lease.run(unselected, () => fetch(url, { method: 'POST', body: JSON.stringify(chat()) }));
+    await lease.run(selected, () => fetch('https://upstream.invalid/v1/files', { method: 'POST', body: JSON.stringify(chat()) }));
+  }, (async (input) => { direct.push(String(input)); return jsonResponse({}); }) as typeof fetch, (async (input) => { host.push(String(input)); return jsonResponse({}); }) as typeof fetch);
+  assert.deepEqual(direct, []); assert.deepEqual(host, [url, url, url, 'https://upstream.invalid/v1/files']);
+});
+
+test('Antigravity uses embedded upstream origin rather than the local bili proxy', async () => {
+  const direct: string[] = [], host: string[] = [], contexts: string[] = [], s = scope('a', 'antigravity');
+  s.baseUrl = 'https://upstream.invalid/v1'; s.rule.overrides = { format: 'gemini', path: '/v1beta/models/{model}:streamGenerateContent?alt=sse' };
+  s.record = (_result, context) => { contexts.push(context.identity.url); return undefined; };
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('http://127.0.0.1:9123/bili/https://upstream.invalid/v1/chat/completions', { method: 'POST', body: JSON.stringify(chat()) })); await response.text();
+  }, (async (url) => { direct.push(String(url)); return jsonResponse({ candidates: [] }); }) as typeof fetch, (async (url) => { host.push(String(url)); return jsonResponse({}); }) as typeof fetch);
+  assert.equal(direct.length, 1); assert.ok(direct[0]!.startsWith('https://upstream.invalid/v1beta/models/')); assert.deepEqual(host, []);
+  assert.deepEqual(contexts, ['https://upstream.invalid/v1/chat/completions']);
+});
+
 test('transformation is atomic; malformed JSON is not partially forwarded', async () => {
   let calls = 0; const errors: string[] = [];
   await withTransport(async lease => { const s = scope(); s.onError = code => errors.push(code);
@@ -185,6 +298,32 @@ test('Request inputs preserve signal, redirect and credentials without consuming
   const controller = new AbortController(); const request = new Request('https://fixture.invalid/v1/chat/completions', { method: 'POST', body: JSON.stringify(chat()), signal: controller.signal, credentials: 'include', redirect: 'manual' }); let seen: RequestInit | undefined;
   await withTransport(async lease => { await lease.run(scope(), () => fetch(request)); assert.equal(request.bodyUsed, false); }, (async (_url, init) => { seen = init; return jsonResponse(anthropicReply); }) as typeof fetch);
   assert.equal(seen?.signal, request.signal); assert.equal(seen?.credentials, 'include'); assert.equal(seen?.redirect, 'manual');
+});
+test('Request body conversion aborts before EOF without dispatching either sender', { timeout: 3000 }, async () => {
+  const controller = new AbortController(); let source!: ReadableStreamDefaultController<Uint8Array>, calls = 0;
+  const stream = new ReadableStream<Uint8Array>({ start(value) { source = value; } });
+  const request = new Request('https://fixture.invalid/v1/chat/completions', { method: 'POST', body: stream, signal: controller.signal, duplex: 'half' } as RequestInit);
+  try {
+    await withTransport(async lease => {
+      const pending = lease.run(scope(), () => fetch(request));
+      const rejected = assert.rejects(pending, (error: unknown) => error instanceof Error && error.name === 'AbortError');
+      await new Promise<void>(resolve => setImmediate(resolve)); controller.abort(); await rejected;
+      assert.equal(request.bodyUsed, false);
+    }, (async () => { calls++; return jsonResponse({}); }) as typeof fetch);
+    assert.equal(calls, 0);
+  } finally { source.close(); await request.body?.cancel(); }
+});
+test('Request body conversion rejects the size limit before EOF without dispatching', { timeout: 3000 }, async () => {
+  let source!: ReadableStreamDefaultController<Uint8Array>, calls = 0;
+  const stream = new ReadableStream<Uint8Array>({ start(value) { source = value; value.enqueue(new Uint8Array(16 * 1024 * 1024 + 1)); } });
+  const request = new Request('https://fixture.invalid/v1/chat/completions', { method: 'POST', body: stream, duplex: 'half' } as RequestInit);
+  try {
+    await withTransport(async lease => {
+      await assert.rejects(lease.run(scope(), () => fetch(request)), (error: unknown) => (error as { code?: string }).code === 'BODY_TOO_LARGE');
+      assert.equal(request.bodyUsed, false);
+    }, (async () => { calls++; return jsonResponse({}); }) as typeof fetch);
+    assert.equal(calls, 0);
+  } finally { source.close(); await request.body?.cancel(); }
 });
 test('async generators bind factory, iteration and concurrent supplier scopes', async () => {
   const calls: { model: string; ua: string }[] = [];
@@ -218,6 +357,32 @@ test('transport leases are reference-counted and leave a later external wrapper 
   try { assert.equal(first.registrations(), 2); first.release(); assert.equal(globalThis.fetch, wrapper); first.release(); const later = (async () => jsonResponse({})) as typeof fetch; globalThis.fetch = later; second.release(); assert.equal(globalThis.fetch, later); }
   finally { first.release(); second.release(); globalThis.fetch = original; }
 });
+test('upstream error summaries are opt-in and preserve the exact rejected response', async () => {
+  const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 10 });
+  const raw = JSON.stringify({ error: { code: 'forbidden', type: 'permission_error', message: 'Client rejected; credential fixture-private-value-12345' } });
+  const fixture = (async () => new Response(raw, { status: 403, headers: { 'content-type': 'application/json', 'x-fixture': 'unchanged' } })) as typeof fetch;
+  await withTransport(async lease => {
+    const response = await lease.run(scope('a', 'claude-code', listener), () => fetch('https://fixture.invalid/v1/chat/completions', { method: 'POST', headers: { authorization: 'Bearer fixture-private-value-12345' }, body: JSON.stringify(chat()) }));
+    assert.equal(response.status, 403); assert.equal(response.headers.get('x-fixture'), 'unchanged');
+    assert.equal(listener.list()[0]?.error, undefined);
+    assert.equal(await response.text(), raw);
+    const entry = listener.list()[0]!; assert.equal(entry.status, 403); assert.match(entry.error!, /^UPSTREAM_HTTP_ERROR /);
+    assert.match(entry.error!, /forbidden/); assert.match(entry.error!, /permission_error/);
+    assert.ok(!entry.error!.includes('fixture-private-value-12345'));
+    listener.configure({ enabled: false, maxEntries: 10 }); listener.clear();
+    const disabled = await lease.run(scope('a', 'claude-code', listener), () => fetch('https://fixture.invalid/v1/chat/completions', { method: 'POST', body: JSON.stringify(chat()) }));
+    assert.equal(await disabled.text(), raw); assert.deepEqual(listener.list(), []);
+  }, fixture);
+});
+
+test('successful responses do not gain an upstream error summary', async () => {
+  const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 10 });
+  await withTransport(async lease => {
+    const response = await lease.run(scope('a', 'claude-code', listener), () => fetch('https://fixture.invalid/v1/chat/completions', { method: 'POST', body: JSON.stringify(chat()) }));
+    await response.text(); assert.equal(listener.list()[0]?.status, 200); assert.equal(listener.list()[0]?.error, undefined);
+  }, (async () => jsonResponse(anthropicReply)) as typeof fetch);
+});
+
 test('listener masks user, system, credentials, tool arguments and URL queries; ring stays bounded', () => {
   const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 1 });
   const r: TransformResult = { url: 'https://fixture.invalid/v1/messages?token=QUERY_SECRET', method: 'POST', headers: new Headers({ authorization: 'Bearer AUTH_SECRET', 'x-api-key': 'API_SECRET', 'user-agent': 'claude-cli/2.1.63 (external, cli)' }), body: { model: 'model-a', system: [{ type: 'text', text: 'PRIVATE_SYSTEM_A' }, { type: 'text', text: 'PRIVATE_SYSTEM_B' }], messages: [{ role: 'user', content: 'PRIVATE_USER' }], metadata: { user_id: 'ACCOUNT_SECRET' }, tools: [{ name: 'read', input_schema: { type: 'object', properties: { q: { type: 'string', default: 'PRIVATE_ARG' } } } }] }, changed: true, originalProtocol: 'anthropic-messages', targetProtocol: 'anthropic-messages', toolNames: {}, profile: 'fixture' };
@@ -420,6 +585,58 @@ test('cache usage is parsed from SSE and JSON replies with protocol-correct deno
   assert.equal(snapshot.find(item => item.providerId === 'q')!.hitRate, 980 / 992);
   metrics.clear();
   assert.deepEqual(metrics.snapshot(), []);
+});
+
+test('opt-in response diagnostics distinguish HTTP 200 incomplete and remain pull-driven and byte-exact', async () => {
+  const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 50 });
+  const s = scope('a', 'codex', listener); let pulls = 0, sends = 0;
+  const raw = 'event: response.incomplete\ndata: ' + JSON.stringify({ type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [], usage: { input_tokens: 0, output_tokens: 0 } } }) + '\n\n';
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('https://fixture.invalid/v1/responses', { method: 'POST', body: JSON.stringify({ model: 'model-a', input: 'PRIVATE_REQUEST', stream: true }) }));
+    assert.equal(response.status, 200); assert.equal(pulls, 0); assert.equal(listener.list()[0].response, undefined);
+    assert.equal(await response.text(), raw);
+  }, (async () => { sends++; return new Response(new ReadableStream<Uint8Array>({ pull(controller) { pulls++; controller.enqueue(new TextEncoder().encode(raw)); controller.close(); } }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } }); }) as typeof fetch);
+  assert.equal(sends, 1);
+  const entry = listener.list()[0];
+  assert.equal(entry.status, 200); assert.equal(entry.error, undefined);
+  assert.deepEqual(entry.response, { format: 'sse', state: 'incomplete', terminal: true, malformed: false, limitExceeded: false, events: 1, firstEvent: 'response.incomplete', lastEvent: 'response.incomplete', status: 'incomplete', incompleteReason: 'max_output_tokens' });
+  assert.ok(!JSON.stringify(entry.response).includes('PRIVATE_REQUEST'));
+  entry.response!.lastEvent = 'mutated'; assert.equal(listener.list()[0].response!.lastEvent, 'response.incomplete');
+});
+
+test('listener records a normalized late HTTP 200 body-read failure without retaining the exception message', async () => {
+  const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 50 });
+  const s = scope('a', 'codex', listener), failure = new Error('PRIVATE_UPSTREAM_BODY_ERROR');
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('https://fixture.invalid/v1/responses', { method: 'POST', body: JSON.stringify({ model: 'model-a', input: 'PRIVATE_REQUEST', stream: true }) }));
+    assert.equal(response.status, 200); assert.equal(listener.list()[0].error, undefined);
+    await assert.rejects(response.text(), error => error === failure);
+  }, (async () => new Response(new ReadableStream<Uint8Array>({ pull(controller) { controller.error(failure); } }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } })) as typeof fetch);
+  const entry = listener.list()[0];
+  assert.equal(entry.error, 'UPSTREAM_BODY_READ_FAILED'); assert.equal(entry.response!.state, 'failed'); assert.equal(entry.response!.bodyReadError, true);
+  assert.ok(!JSON.stringify(entry).includes('PRIVATE_UPSTREAM_BODY_ERROR'));
+});
+
+test('disabled listener without accounting preserves the native successful Response instance', async () => {
+  const listener = new RequestListener(), s = scope('a', 'codex', listener), native = new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('https://fixture.invalid/v1/responses', { method: 'POST', body: JSON.stringify({ model: 'model-a', input: 'PRIVATE_REQUEST', stream: true }) }));
+    assert.equal(response, native); await response.text();
+  }, (async () => native) as typeof fetch);
+  assert.deepEqual(listener.list(), []);
+});
+
+test('listener cancellation is distinguished from a late body-read error and forwards the cancel reason', async () => {
+  const listener = new RequestListener(); listener.configure({ enabled: true, maxEntries: 50 });
+  const s = scope('a', 'codex', listener), cancelled: unknown[] = [], reason = { fixture: 'caller-cancel' };
+  const first = new TextEncoder().encode('event: response.created\ndata: {"type":"response.created","response":{"status":"in_progress"}}\n\n');
+  await withTransport(async lease => {
+    const response = await lease.run(s, () => fetch('https://fixture.invalid/v1/responses', { method: 'POST', body: JSON.stringify({ model: 'model-a', input: 'PRIVATE_REQUEST', stream: true }) }));
+    const reader = response.body!.getReader(); assert.deepEqual((await reader.read()).value, first);
+    await reader.cancel(reason); reader.releaseLock();
+  }, (async () => new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(first); }, cancel(value) { cancelled.push(value); } }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } })) as typeof fetch);
+  assert.equal(cancelled[0], reason); assert.equal(cancelled.length, 1);
+  const entry = listener.list()[0]; assert.equal(entry.response!.state, 'cancelled'); assert.equal(entry.response!.bodyReadError, undefined); assert.equal(entry.error, undefined);
 });
 
 function observedScope() {
@@ -639,6 +856,27 @@ test('bridge cleanup after a terminal Responses SSE event records success when t
   assert.equal(nativeCancellations, 1); assert.equal(watched.settled.length, 1);
   assert.equal(watched.settled[0].observation.state, 'complete'); assert.equal(watched.settled[0].outcome ?? 'success', 'success');
   assert.deepEqual(watched.settled[0].observation.sample, { prompt: 1000, cached: 750, written: 0, cacheReported: true, output: 20 });
+});
+
+test('listener exposes only safe top-level output-budget counts without mutating the request', () => {
+  const body: JsonObject = { max_output_tokens: 128000, max_tokens: 0, max_completion_tokens: 42, api_token: 'PRIVATE_TOKEN', input: [{ role: 'user', content: 'PRIVATE_PROMPT', max_tokens: 123 }], metadata: { max_tokens: 456 }, thinking: { budget_tokens: 8192 } };
+  const before = structuredClone(body), summary = summarizeBody(body);
+  assert.equal(summary.max_output_tokens, 128000); assert.equal(summary.max_tokens, 0); assert.equal(summary.max_completion_tokens, 42);
+  assert.equal(summary.api_token, '[redacted]'); assert.equal(summary.metadata, '[redacted]');
+  assert.equal((summary.input as JsonObject[])[0].content, '[redacted]'); assert.equal((summary.input as JsonObject[])[0].max_tokens, '[redacted]');
+  assert.equal((summary.thinking as JsonObject).budget_tokens, '[redacted]'); assert.deepEqual(body, before);
+  assert.ok(!JSON.stringify(summary).includes('PRIVATE_')); assert.equal(Object.hasOwn(summarizeBody({ model: 'fixture' }), 'max_output_tokens'), false);
+});
+
+test('listener masks invalid budget values and every non-whitelisted token field', () => {
+  for (const key of ['max_output_tokens', 'max_tokens', 'max_completion_tokens']) {
+    for (const value of ['PRIVATE_TOKEN', null, true, [], {}, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity]) {
+      assert.equal(summarizeBody({ [key]: value })[key], '[redacted]');
+    }
+    assert.equal(summarizeBody({ [key]: Number.MAX_SAFE_INTEGER })[key], Number.MAX_SAFE_INTEGER);
+  }
+  const summary = summarizeBody({ access_token: 123, max_output_tokens_extra: 123, MAX_TOKENS: 123 });
+  for (const value of Object.values(summary)) assert.equal(value, '[redacted]');
 });
 
 test('passive observation performs no native read before the caller consumes a zero-HWM response body', async () => {

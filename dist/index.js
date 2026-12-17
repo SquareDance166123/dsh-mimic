@@ -8,6 +8,7 @@ import { ProviderLimiter } from './host/limiter.js';
 import { CacheMetrics } from './host/metrics.js';
 import { PrefixDiagnostics } from './host/diagnostics.js';
 import { installTransport } from './host/transport.js';
+import { resolveProviderBaseUrl } from './host/providers.js';
 export const name = PLUGIN_NAME;
 export const inject = ['settings', 'llm', 'webServer'];
 export const Config = z.object({ config: z.any().default(defaultConfig()).volatile() });
@@ -47,7 +48,7 @@ export function apply(ctx, options = {}) {
         child.effect(() => {
             const lease = installTransport();
             transport = 'active';
-            detail = '已接入 llm/stream；只变换选中供应商的生成请求。';
+            detail = '已接入 llm/stream；模拟请求由插件直接发送至供应商。';
             registrations = () => lease.registrations();
             // { global: true } so the host-context LlmRuntime waterfall reaches this listener; a
             // context-local listener on the injected child never fires for host-emitted streams.
@@ -72,9 +73,10 @@ export function apply(ctx, options = {}) {
                 const factory = () => rule.client === 'none'
                     ? lease.bypass(next)
                     : lease.bind({
-                        identity: { providerId: request.provider, modelId, sessionId: typeof request.sessionId === 'string' ? request.sessionId : randomUUID(), requestId: randomUUID(),
+                        identity: { providerId: request.provider, modelId, sessionId: typeof request.sessionId === 'string' ? request.sessionId : randomUUID(), requestId: randomUUID(), turnStartedAtUnixMs: Date.now(),
                             ...(typeof request.reasoningEffort === 'string' ? { reasoningEffort: request.reasoningEffort } : {}) },
                         rule: structuredClone(rule), deviceId: config.identity.deviceId, accountId: config.identity.accountId,
+                        baseUrl: resolveProviderBaseUrl(llm, settings, request.provider),
                         record: (result, context) => listener.record(result, context),
                         observe: (result, context) => {
                             const ticket = metrics.begin({ providerId: context.identity.providerId,

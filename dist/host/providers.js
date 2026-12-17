@@ -20,6 +20,28 @@ function protocol(value) {
         return 'openai-chat-completions';
     return;
 }
+/** Resolve only the endpoint from a redacted settings projection; credentials stay in the host request. */
+export function resolveProviderBaseUrl(llm, settings, providerId) {
+    const ref = llm.listConfigurableProviders?.().find(row => row.provider === providerId);
+    if (!ref || OFFICIAL_ADAPTER.test(ref.settingsNs ?? ''))
+        return;
+    const descriptor = ref.settingsNs ? settings.describe({ redactSecrets: true }).find(row => row.ns === ref.settingsNs) : undefined;
+    const value = descriptor && ref.settingsPath ? at(descriptor.value, ref.settingsPath) : undefined;
+    const profile = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const candidate = profile.baseURL ?? profile.baseUrl ?? ref.defaultBaseURL;
+    if (typeof candidate !== 'string')
+        return;
+    try {
+        const url = new URL(candidate);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+            return;
+        // Query credentials must never be imported into the simulator or its diagnostics.
+        return url.origin + url.pathname;
+    }
+    catch {
+        return;
+    }
+}
 export async function discoverProviders(llm, settings) {
     const active = llm.listProviders();
     const configurable = llm.listConfigurableProviders?.() ?? [];
