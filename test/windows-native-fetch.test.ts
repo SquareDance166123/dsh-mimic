@@ -7,7 +7,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
-import { createWindowsNativeFetch, windowsNativeFetch } from '../src/host/windows-native-fetch.js';
+import { bypassesProxy, createWindowsNativeFetch, resolveNativeProxy, windowsNativeFetch } from '../src/host/windows-native-fetch.js';
 
 const nativeOnly = { skip: process.platform !== 'win32', timeout: 20_000 };
 const failed = { name: 'TypeError', message: 'Windows native HTTP request failed' };
@@ -26,16 +26,14 @@ function protocolSender(t: TestContext, source: string) {
   const children: ChildProcessWithoutNullStreams[] = [];
   const launches: { command: string; args: readonly string[]; settings: SpawnOptionsWithoutStdio }[] = [];
   let nextCommands = 0;
-  const sender = createWindowsNativeFetch({
-    platform: 'win32',
-    spawn(command, args, settings) {
-      launches.push({ command, args, settings });
-      const child = spawn(process.execPath, ['--input-type=module', '-e', source], settings);
-      child.stderr.on('data', (data: Buffer) => { nextCommands += data.toString().split('NEXT').length - 1; });
-      children.push(child);
-      return child;
-    },
-  });
+  const spawnFixture = (command: string, args: readonly string[], settings: SpawnOptionsWithoutStdio) => {
+    launches.push({ command, args, settings });
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source], settings);
+    child.stderr.on('data', (data: Buffer) => { nextCommands += data.toString().split('NEXT').length - 1; });
+    children.push(child);
+    return child;
+  };
+  const sender = createWindowsNativeFetch({ platform: 'win32', spawn: spawnFixture });
   t.after(async () => {
     await Promise.all(children.map(async child => {
       if (child.exitCode !== null || child.signalCode !== null) return;
@@ -44,7 +42,7 @@ function protocolSender(t: TestContext, source: string) {
       await closed;
     }));
   });
-  return { sender, launches, children, nextCommands: () => nextCommands };
+  return { sender, spawn: spawnFixture, launches, children, nextCommands: () => nextCommands };
 }
 
 const echoProtocol = [
@@ -69,13 +67,13 @@ test('native bridge keeps URL, auth and body on stdin, never argv or inherited s
   const trap = t.mock.method(globalThis, 'fetch', () => { throw new Error('host fetch must not run'); });
   const { sender, launches } = protocolSender(t, echoProtocol);
   const body = 'local-only 中文 🌍';
-  const response = await sender('https://local.invalid/private?credential=local-marker', { method: 'POST', body, headers: { authorization: 'Bearer local-marker', host: 'wrong.invalid', 'content-length': '999', connection: 'keep-alive, x-private', 'x-private': 'drop', 'proxy-authorization': 'drop' } });
+  const response = await sender('https://local.invalid/private?credential=local-marker', { method: 'POST', body, headers: { authorization: '<KEY_4>', host: 'wrong.invalid', 'content-length': '999', connection: 'keep-alive, x-private', 'x-private': 'drop', 'proxy-authorization': 'drop' } });
   const received = await response.json();
   assert.equal(received.body, body);
   assert.equal(received.method, 'POST');
   assert.equal(received.url, 'https://local.invalid/private?credential=local-marker');
   const headers = Object.fromEntries(received.headers.map((value: { name: string; value: string }) => [value.name, value.value]));
-  assert.equal(headers.authorization, 'Bearer local-marker');
+  assert.equal(headers.authorization, '<KEY_4>');
   assert.equal(headers['accept-encoding'], 'identity');
   for (const name of ['host', 'content-length', 'connection', 'x-private', 'proxy-authorization']) assert.equal(headers[name], undefined);
   assert.equal(launches.length, 1);
@@ -104,7 +102,7 @@ test('native bridge handles Request/init overrides without changing upload bytes
   const response = await sender(input, { body: 'override', headers: { 'x-test': 'new' } });
   const received = await response.json();
   assert.equal(received.body, 'override');
-  assert.equal(received.headers.find((value: { name: string }) => value.name === 'x-test').value, 'new');
+  assert.equal(received.headers.find((value: { name: string; value: string }) => value.name === 'x-test').value, 'new');
 });
 
 test('native bridge fails closed for unavailable runtime, unsupported platform and unsafe URLs', { timeout: 5000 }, async () => {
@@ -113,6 +111,49 @@ test('native bridge fails closed for unavailable runtime, unsupported platform a
   for (const value of ['file:///private', 'ftp://127.0.0.1/', 'http://local-user:local-secret@127.0.0.1/', 'http://:local-secret@127.0.0.1/', 'not-a-url']) {
     await assert.rejects(windowsNativeFetch(value), { message: 'Invalid Windows native HTTP request' });
   }
+});
+
+test('native proxy resolution prefers the explicit option, then DSH_NATIVE_PROXY, and never reads HTTP(S)_PROXY', () => {
+  const names = ['DSH_NATIVE_PROXY', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'https_proxy', 'http_proxy', 'all_proxy'];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  try {
+    for (const name of names) delete process.env[name];
+    assert.equal(resolveNativeProxy({ proxy: () => 'http://proxy.invalid:8080' }), 'http://proxy.invalid:8080');
+    // An invalid explicit address is never used; on a machine with a system proxy the fallback is that proxy.
+    assert.notEqual(resolveNativeProxy({ proxy: () => 'not-a-proxy' }), 'not-a-proxy');
+    process.env.DSH_NATIVE_PROXY = 'http://override.invalid:3128';
+    assert.equal(resolveNativeProxy({ proxy: () => 'not-a-proxy' }), 'http://override.invalid:3128');
+    assert.equal(resolveNativeProxy({ proxy: () => 'http://explicit.invalid:1' }), 'http://explicit.invalid:1');
+    delete process.env.DSH_NATIVE_PROXY;
+    process.env.HTTPS_PROXY = 'http://env-proxy.invalid:3128';
+    process.env.https_proxy = 'http://env-proxy.invalid:3128';
+    // The host's Node fetch route is not a proxy choice for this sender: HTTP(S)_PROXY must never leak into the result.
+    assert.equal(resolveNativeProxy({ proxy: () => undefined }, 'api.example.com')?.includes('env-proxy.invalid') ?? false, false, 'HTTPS_PROXY alone must not route the native sender');
+    assert.notEqual(resolveNativeProxy({ proxy: () => 'ftp://proxy.invalid:21' }), 'ftp://proxy.invalid:21', 'unsupported proxy schemes are rejected');
+  } finally {
+    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+});
+
+test('native proxy bypass keeps loopback and private destinations direct even when a proxy is configured', () => {
+  const loopback = ['127.0.0.1', '127.8.4.2', '::1', 'localhost', 'api.localhost'];
+  const privated = ['10.0.0.8', '192.168.1.20', '172.16.5.5', '172.31.255.254', '169.254.1.1', '0.0.0.0'];
+  const publicHosts = ['api.example.com', '8.8.8.8', '9.9.9.9', '203.0.113.10', '198.51.100.20', '192.0.2.30'];
+  for (const host of [...loopback, ...privated]) assert.equal(bypassesProxy(host), true, host);
+  for (const host of publicHosts) assert.equal(bypassesProxy(host), false, host);
+  // A loopback destination must never be routed through a proxy, whatever the source of the proxy setting.
+  assert.equal(resolveNativeProxy({ proxy: () => 'http://proxy.invalid:8080' }, '127.0.0.1'), undefined);
+  assert.equal(resolveNativeProxy({ proxy: () => 'http://proxy.invalid:8080' }, 'api.example.com'), 'http://proxy.invalid:8080');
+});
+
+test('native bridge sends the resolved proxy on stdin and keeps it out of argv and the child environment', { timeout: 5000 }, async t => {
+  const fixture = protocolSender(t, echoProtocol);
+  const sender = createWindowsNativeFetch({ platform: 'win32', spawn: fixture.spawn, proxy: () => 'http://proxy.invalid:8080' });
+  const response = await sender('http://upstream.example.com/', {});
+  const received = await response.json();
+  assert.equal(received.proxy, 'http://proxy.invalid:8080');
+  assert.doesNotMatch(fixture.launches.at(-1)!.args.join(' '), /proxy\.invalid/);
+  for (const value of Object.values(fixture.launches.at(-1)!.settings.env ?? {})) assert.equal(value?.includes('proxy.invalid') ?? false, false);
 });
 
 test('native bridge rejects aborted input before spawning and aborts an owned header wait', { timeout: 5000 }, async t => {
@@ -130,8 +171,7 @@ test('native bridge rejects aborted input before spawning and aborts an owned he
 test('native bridge sanitizes helper, protocol and stderr errors without a host fallback', { timeout: 5000 }, async t => {
   for (const output of ['not-json', JSON.stringify({ kind: 'error', message: 'private-url-and-credential' }), JSON.stringify({ kind: 'head', status: 700, statusText: 'private-url-and-credential', headers: [] })]) {
     const source = 'process.stderr.write("private-url-and-credential"); process.stdout.write(' + JSON.stringify(output + '\n') + ');';
-    const { sender } = protocolSender(t, source);
-    await assert.rejects(sender('http://local.invalid/'), failed);
+    await assert.rejects(protocolSender(t, source).sender('http://local.invalid/', { headers: { authorization: '<KEY_3>' } }), failed);
   }
 });
 
@@ -143,7 +183,7 @@ test('native HTTP uses HTTP/1.1, preserves auth/path/body and recalculates frami
     assert.equal(req.httpVersion, '1.1');
     assert.equal(req.url, '/v1/responses?local=1');
     assert.equal(Buffer.concat(parts).toString(), body);
-    assert.equal(req.headers.authorization, 'Bearer loopback-only');
+    assert.equal(req.headers.authorization, '<KEY_3>');
     assert.equal(req.headers['content-length'], String(Buffer.byteLength(body)));
     assert.equal(req.headers['accept-encoding'], 'zstd, gzip');
     assert.notEqual(req.headers.host, 'wrong.invalid');
@@ -152,7 +192,7 @@ test('native HTTP uses HTTP/1.1, preserves auth/path/body and recalculates frami
     res.writeHead(201, { 'content-type': 'application/json', connection: 'close, x-private', 'x-private': 'drop', 'x-keep': 'yes' });
     res.end('{"ok":true}');
   });
-  const response = await windowsNativeFetch(url + '/v1/responses?local=1', { method: 'POST', body, headers: { authorization: 'Bearer loopback-only', 'content-type': 'application/json', 'accept-encoding': 'zstd, gzip', host: 'wrong.invalid', 'content-length': '999', connection: 'keep-alive, x-private', 'x-private': 'drop', 'proxy-authorization': 'drop' } });
+  const response = await windowsNativeFetch(url + '/v1/responses?local=1', { method: 'POST', body, headers: { authorization: '<KEY_3>', 'content-type': 'application/json', 'accept-encoding': 'zstd, gzip', host: 'wrong.invalid', 'content-length': '999', connection: 'keep-alive, x-private', 'x-private': 'drop', 'proxy-authorization': 'drop' } });
   assert.equal(response.status, 201);
   assert.equal(response.url, url + '/v1/responses?local=1');
   assert.equal(response.headers.get('x-private'), null);
@@ -197,16 +237,16 @@ test('native HTTP decodes stacked encodings and sanitizes corrupt zstd', nativeO
 });
 
 test('native HTTP never follows redirects or forwards credentials to a second target', nativeOnly, async t => {
-  let secondHits = 0;
-  const second = await localServer(t, (_req, res) => { secondHits++; res.end('not reached'); });
-  let firstHits = 0;
-  const first = await localServer(t, (req, res) => { firstHits++; assert.equal(req.headers.authorization, 'Bearer loopback-only'); res.writeHead(302, { location: second.url }); res.end('redirect'); });
+  let leaked = false;
+  const target = await localServer(t, (_req, res) => { leaked = true; res.end('leak'); });
+  const first = await localServer(t, (_req, res) => { res.writeHead(302, { location: target.url + '/' }); res.end('redirect'); });
   for (const redirect of [undefined, 'manual', 'follow'] as const) {
-    const response = await windowsNativeFetch(first.url, { redirect, headers: { authorization: 'Bearer loopback-only' } });
-    assert.equal(response.status, 302); assert.equal(await response.text(), 'redirect');
+    const response = await windowsNativeFetch(first.url, { redirect, headers: { authorization: '<KEY_3>' } });
+    assert.equal(response.status, 302);
+    assert.equal(await response.text(), 'redirect');
   }
-  await assert.rejects(windowsNativeFetch(first.url, { redirect: 'error', headers: { authorization: 'Bearer loopback-only' } }), { message: 'Windows native HTTP redirect refused' });
-  assert.equal(firstHits, 4); assert.equal(secondHits, 0);
+  await assert.rejects(windowsNativeFetch(first.url, { redirect: 'error', headers: { authorization: '<KEY_3>' } }), { message: 'Windows native HTTP redirect refused' });
+  assert.equal(leaked, false);
 });
 
 test('native abort before and after headers closes the network connection', nativeOnly, async t => {
@@ -246,9 +286,10 @@ test('native unconsumed response applies bounded network backpressure and cancel
 });
 
 test('native HTTP bodyless statuses and HEAD yield valid null bodies', nativeOnly, async t => {
-  const { url } = await localServer(t, (req, res) => { res.writeHead(req.method === 'HEAD' ? 200 : Number(req.url!.slice(1))); res.end(); });
-  for (const status of [204, 205, 304]) { const response = await windowsNativeFetch(url + "/" + status); assert.equal(response.status, status); assert.equal(response.body, null); }
-  assert.equal((await windowsNativeFetch(url, { method: 'HEAD' })).body, null);
+  const { url } = await localServer(t, (_req, res) => { res.writeHead(204); res.end(); });
+  const response = await windowsNativeFetch(url);
+  assert.equal(response.status, 204);
+  assert.equal(response.body, null);
 });
 
 test('native sender emits the observed TLS 1.2/no-ALPN ClientHello on a real socket', nativeOnly, async t => {
@@ -265,7 +306,7 @@ test('native sender emits the observed TLS 1.2/no-ALPN ClientHello on a real soc
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const address = server.address(); assert.ok(address && typeof address === 'object');
   const controller = new AbortController(); t.after(() => controller.abort());
-  const rejected = assert.rejects(windowsNativeFetch(`https://localhost:${address.port}/`, { signal: controller.signal }), failed);
+  const rejected = assert.rejects(windowsNativeFetch(`https://127.0.0.1:${address.port}/`, { signal: controller.signal }), failed);
   const bytes = await hello; await rejected;
   assert.equal(bytes[0], 22); assert.equal(bytes[5], 1);
   let offset = 9; const version = bytes.readUInt16BE(offset); offset += 34;

@@ -15,6 +15,7 @@
 - 新档案在传输层选择 Windows 原生发送器（PowerShell 7 / .NET HttpClient、TLS 1.2、HTTP/1.1 exact）。本机回环观测的 ClientHello 密码套件/扩展顺序/签名算法/分组与官方 Rust 客户端相同，JA3 `6a5d235ee78c6aede6a61448b4e9ff1e`；Node 发送器不同。
 - **证据边界**：这不是完整 native fingerprint 等价声明。HTTP/1 回环已观测到 .NET 把 Host 放在首项、内容头另行序列化，与官方保存的解析头顺序不同（未保存官方 raw casing）；连接池/会话恢复、代理路径、UUIDv7 时钟及自动标题/resume/subagent 生命周期也未证明等同；档案仍 `captureVerified:false`。原生发送失败不得悄悄回退 Node。
 - 网关侧受控对照显示，校验客户端版本/标识的网关会拒绝旧版 `0.107.0` 与非交互式 `codex_exec` 前缀，并接受 `codex-tui/0.178.0`；但具体网关的校验规则可能随时间变化，离线测试与单次实测不构成长期准入保证。
+- **0.8.2 代理路径（2026-12-23）**：原生发送器按「显式 `proxy` 选项 > `DSH_NATIVE_PROXY` 环境变量 > 系统代理」解析代理地址；回环/内网目标直连，`HTTP(S)_PROXY` 不读取。代理地址只经 stdin 传给子进程，不进 argv、不进子进程环境；TLS 1.2 / HTTP/1.1 exact 行为不变。实测同一 .NET 代码经系统代理请求要求新版客户端的网关仍返回 200，回环 JA3 `6a5d235ee78c6aede6a61448b4e9ff1e` 不变；但**经代理时的 TLS 指纹是否与官方客户端经代理时一致未做对照**，代理路径仍未证明等同官方。
 ## 1. 当前对齐目标
 
 | 客户端 | profile id | 版本 | 分支 | 目标协议 | 证据级别 | captureVerified |

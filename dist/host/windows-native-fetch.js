@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { createBrotliDecompress, createGunzip, createInflate, createZstdDecompress } from 'node:zlib';
@@ -9,6 +9,72 @@ const MAX_FRAME_BYTES = 512 * 1024;
 const MAX_CHUNK_BYTES = 64 * 1024;
 const networkError = () => new TypeError('Windows native HTTP request failed');
 const abortError = () => new DOMException('Windows native HTTP request aborted', 'AbortError');
+/** Explicit per-process override, checked before the Windows system proxy. */
+const PROXY_ENV = 'DSH_NATIVE_PROXY';
+const PROXY_PROTOCOLS = ['http:', 'https:', 'socks5:', 'socks5h:'];
+const INTERNET_SETTINGS = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+function validProxy(value) {
+    if (!value)
+        return undefined;
+    try {
+        const url = new URL(value);
+        return PROXY_PROTOCOLS.includes(url.protocol) && !!url.hostname ? url.href.replace(/\/$/, '') : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Loopback, link-local and private hosts never use a proxy. This matches the
+ * official client, whose own loopback captures go direct, and keeps the offline
+ * loopback suite meaningful. Only globally routable destinations consult the proxy.
+ */
+export function bypassesProxy(host) {
+    const name = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (name === 'localhost' || name.endsWith('.localhost') || name === '::1' || name === '0.0.0.0')
+        return true;
+    const octets = name.split('.').map(Number);
+    if (octets.length === 4 && octets.every(octet => Number.isInteger(octet) && octet >= 0 && octet <= 255)) {
+        const [a, b] = octets;
+        return a === 127 || a === 10 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+    }
+    return false;
+}
+/** Reads the WinINET proxy for the current user; returns undefined unless it is a fixed server. */
+function systemProxy() {
+    if (process.platform !== 'win32')
+        return undefined;
+    try {
+        const query = (value) => spawnSync('reg', ['query', INTERNET_SETTINGS, '/v', value], { encoding: 'utf8', windowsHide: true }).stdout ?? '';
+        // `reg query` prints "<name>    REG_DWORD    0x1"; the type token sits between name and value.
+        if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/.test(query('ProxyEnable')))
+            return undefined;
+        const server = query('ProxyServer').match(/ProxyServer\s+REG_SZ\s+(.+)/)?.[1]?.trim();
+        // WinINET also accepts "http=host:port;https=host:port" per-protocol maps; only a single fixed server is honored.
+        if (!server || /[*=;<>\s]/.test(server))
+            return undefined;
+        return validProxy(server.includes('://') ? server : 'http://' + server);
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Proxy decision for the native sender. Precedence: explicit option, DSH_NATIVE_PROXY,
+ * then the Windows system proxy when it is a fixed server. HTTP(S)_PROXY environment
+ * variables are ignored on purpose: they route the host's Node fetch, not this sender.
+ */
+export function resolveNativeProxy(options = {}, host = '') {
+    const explicit = validProxy(options.proxy?.());
+    if (explicit)
+        return bypassesProxy(host) ? undefined : explicit;
+    const override = validProxy(process.env[PROXY_ENV]);
+    if (override)
+        return bypassesProxy(host) ? undefined : override;
+    if (bypassesProxy(host))
+        return undefined;
+    return systemProxy();
+}
 function withoutHopHeaders(headers) {
     const result = new Headers(headers);
     const nominated = (headers.get('connection') ?? '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
@@ -133,7 +199,8 @@ class NativeFrames {
  * Opt-in Windows/SChannel egress. This is deliberately not a fallback to fetch.
  * URL/auth/body are sent only through stdin, never argv, stderr or error text.
  * One owned PowerShell 7 process sends one application request with TLS 1.2,
- * HTTP/1.1 exact, no proxy/cookies/redirects, and no application retry loop.
+ * HTTP/1.1 exact, no cookies/redirects, and no application retry loop. The proxy
+ * address is resolved by the caller and arrives on stdin too; without one, egress is direct.
  * Its ClientHello matched official Windows Codex 0.178.0 in a local capture;
  * other OS policies, destinations, SNI and connection reuse are not guaranteed.
  * Responses are pull-driven and gzip/deflate/br/zstd are decoded in Node.
@@ -226,6 +293,7 @@ export function createWindowsNativeFetch(options = {}) {
                     url: url.href, method: request.method,
                     headers: Array.from(headers, ([name, value]) => ({ name, value })),
                     body: body === null ? null : body.toString('base64'),
+                    proxy: resolveNativeProxy(options, url.hostname) ?? null,
                 }));
                 void (async () => {
                     try {

@@ -3,7 +3,9 @@
  * on stdin; stdout is a bounded pull-driven NDJSON protocol, never diagnostics.
  * This Windows/SChannel TLS 1.2 + HTTP/1.1 configuration matched the locally
  * observed Codex 0.178.0 ClientHello. It is not a universal fingerprint claim.
- * No PowerShell profile, proxy, cookie jar, redirect or application retry is used.
+ * No PowerShell profile, cookie jar, redirect or application retry is used.
+ * The optional proxy address arrives on stdin (never argv) and is applied only
+ * when the caller opted in; otherwise egress stays direct.
  */
 export const windowsNativeHelper = [
   "$ErrorActionPreference = 'Stop'",
@@ -26,7 +28,14 @@ export const windowsNativeHelper = [
   "  $uri = [Uri]::new([string]$data.url, [UriKind]::Absolute)",
   "  if ($uri.Scheme -notin @('http', 'https') -or $uri.UserInfo.Length -ne 0) { throw 'invalid_endpoint' }",
   "  $handler = [Net.Http.SocketsHttpHandler]::new()",
-  "  $handler.UseProxy = $false",
+  "  if ($null -ne $data.proxy) {",
+  "    $proxyUri = [Uri]::new([string]$data.proxy, [UriKind]::Absolute)",
+  "    if ($proxyUri.Scheme -cnotin @('http', 'https', 'socks5', 'socks5h')) { throw 'invalid_proxy' }",
+  "    $handler.UseProxy = $true",
+  "    $handler.Proxy = [Net.WebProxy]::new($proxyUri)",
+  "  } else {",
+  "    $handler.UseProxy = $false",
+  "  }",
   "  $handler.UseCookies = $false",
   "  $handler.AllowAutoRedirect = $false",
   "  $handler.AutomaticDecompression = [Net.DecompressionMethods]::None",

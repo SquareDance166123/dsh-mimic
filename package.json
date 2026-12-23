@@ -1,6 +1,6 @@
 {
   "name": "dsh-mimic",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "客户端模拟：为 DSH 供应商配置 Claude Code / Codex / Antigravity 客户端身份，独立设置并同步转换出站请求头与体",
   "type": "module",
   "license": "MIT",
