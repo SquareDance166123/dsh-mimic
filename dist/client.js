@@ -1031,12 +1031,21 @@ function ProviderClientPanel({ api: providedApi } = {}) {
         return h('div', { key: provider.id, role: 'row',
             className: 'pcs-provider-row' + (provider.id === session.selectedProviderId ? ' is-selected' : '') + (rowDirty ? ' is-dirty' : '') }, h('div', { role: 'cell', className: 'pcs-provider-name' }, h('button', { type: 'button', className: 'pcs-provider-pick', 'aria-pressed': provider.id === session.selectedProviderId,
             onClick: () => chooseProvider(provider.id) }, h('span', { className: 'pcs-provider-avatar', 'aria-hidden': true }, initialOf(provider.label)), h('span', { className: 'pcs-provider-text' }, h('strong', null, provider.label), h('span', { className: 'pcs-provider-meta', title: provider.baseUrl ?? '' }, hostOf(provider.baseUrl) + ' · ' + provider.adapter)))), h('div', { role: 'cell', className: 'pcs-provider-models' }, h('strong', null, String(provider.modelIds.length)), h('span', null, '模型')), h('div', { role: 'cell', className: 'pcs-provider-control' }, h('select', { className: 'pcs-control pcs-row-select', 'aria-label': provider.label + ' 的模拟客户端',
-            value: rowForm?.client ?? 'none', disabled: blocked || !rowForm,
+            title: '选择要模拟的客户端档案；同名客户端可能提供多个版本',
+            value: rowForm ? (rowForm.client === 'none' ? 'none' : rowForm.profile) : 'none', disabled: blocked || !rowForm,
             onChange: (event) => {
                 if (!rowForm)
                     return;
-                patchFor(provider.id, (0, model_js_1.setDraftClient)(rowForm, event.currentTarget.value, snapshot.profiles));
-            } }, ...CLIENTS.map(client => h('option', { key: client.id, value: client.id }, client.label)))), h('div', { role: 'cell', className: 'pcs-provider-concurrency' }, h('div', { className: 'pcs-concurrency-control' }, h('input', { className: 'pcs-control pcs-row-number' + (concurrencyInvalid ? ' is-invalid' : ''), type: 'number', inputMode: 'numeric',
+                const value = event.currentTarget.value;
+                const profile = snapshot.profiles.find(item => item.id === value);
+                if (!profile) {
+                    patchFor(provider.id, (0, model_js_1.setDraftClient)(rowForm, 'none', snapshot.profiles));
+                    return;
+                }
+                patchFor(provider.id, { ...(0, model_js_1.setDraftClient)(rowForm, profile.client, snapshot.profiles), profile: profile.id });
+            } }, ...CLIENTS.flatMap(client => client.id === 'none'
+            ? [h('option', { key: 'none', value: 'none' }, client.label)]
+            : (0, model_js_1.selectableProfiles)(snapshot.profiles, client.id).map(profile => h('option', { key: profile.id, value: profile.id, title: profile.label }, client.label + ' · ' + profile.id))))), h('div', { role: 'cell', className: 'pcs-provider-concurrency' }, h('div', { className: 'pcs-concurrency-control' }, h('input', { className: 'pcs-control pcs-row-number' + (concurrencyInvalid ? ' is-invalid' : ''), type: 'number', inputMode: 'numeric',
             min: 0, max: 64, step: 1, value: rowForm?.concurrencyText ?? '', placeholder: '0', title: '并发上限，0 = 不限制（1–64）',
             'aria-label': provider.label + ' 的并发上限', 'aria-invalid': concurrencyInvalid ? 'true' : undefined,
             disabled: blocked || !rowForm,
@@ -1135,7 +1144,7 @@ exports.default = { name: exports.name, inject: exports.inject, apply };
 "/client/model.js": function(require,module,exports) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MAX_PROVIDERS = exports.OFFICIAL_ADAPTER = exports.PanelRpcError = exports.DraftValidationError = exports.EDITABLE_OVERRIDE_KEYS = void 0;
+exports.RETIRED_PROFILE_IDS = exports.MAX_PROVIDERS = exports.OFFICIAL_ADAPTER = exports.PanelRpcError = exports.DraftValidationError = exports.EDITABLE_OVERRIDE_KEYS = void 0;
 exports.isRevisionConflict = isRevisionConflict;
 exports.visibleOverrides = visibleOverrides;
 exports.configuredProviders = configuredProviders;
@@ -1145,6 +1154,7 @@ exports.panelProviderIds = panelProviderIds;
 exports.panelProviders = panelProviders;
 exports.addableProviders = addableProviders;
 exports.profilesForClient = profilesForClient;
+exports.selectableProfiles = selectableProfiles;
 exports.defaultProfileId = defaultProfileId;
 exports.parseModelIds = parseModelIds;
 exports.ruleToDraft = ruleToDraft;
@@ -1295,10 +1305,17 @@ function addableProviders(session) {
 function profilesForClient(profiles, client) {
     return profiles.filter(profile => profile.client === client);
 }
+/** Wire versions retired upstream: hidden from the picker, while stored rules stay resolvable. */
+exports.RETIRED_PROFILE_IDS = new Set(['codex-cli/0.107.0', 'codex-tui/0.178.0']);
+/** Profiles offered for a client family in the panel; source-only capture profiles are never choices. */
+function selectableProfiles(profiles, client) {
+    return profilesForClient(profiles, client).filter(profile => !profile.id.endsWith('-source') && !exports.RETIRED_PROFILE_IDS.has(profile.id));
+}
 /** The panel hides profile choice; third-party relays get the compatibility profile, not the source-only one. */
 function defaultProfileId(profiles, client) {
-    const list = profilesForClient(profiles, client);
-    return (list.find(profile => !profile.id.endsWith('-source')) ?? list[0])?.id ?? '';
+    const all = profilesForClient(profiles, client);
+    const list = all.filter(profile => !exports.RETIRED_PROFILE_IDS.has(profile.id));
+    return (list.find(profile => !profile.id.endsWith('-source')) ?? list[0] ?? all.find(profile => !profile.id.endsWith('-source')) ?? all[0])?.id ?? '';
 }
 function parseModelIds(text) {
     return [...new Set(text.split(/[,\r\n]+/).map(value => value.trim()).filter(Boolean))];
@@ -2221,7 +2238,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.API_PATH = exports.SETTINGS_NS = exports.PLUGIN_VERSION = exports.PLUGIN_NAME = void 0;
 exports.PLUGIN_NAME = 'dsh-mimic';
 /** Build replaces this marker with package.json version; the test suite asserts they match. */
-exports.PLUGIN_VERSION = '0.8.2';
+exports.PLUGIN_VERSION = '0.9.0';
 exports.SETTINGS_NS = 'dsh-mimic';
 exports.API_PATH = '/dsh-mimic/api';
 /** RPC: state {}; save {providerId,rule,revision}; listener {enabled,revision}; logs {}; clear {}. */

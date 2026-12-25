@@ -290,7 +290,7 @@ async function intercept(registry, scope, input, init) {
         catch { /* diagnostic failures are isolated */ }
         // Selecting the observed TUI profile also selects native Windows TLS/HTTP egress.
         // Never silently downgrade a native failure to Node's different fingerprint.
-        const sender = result.profile === 'codex-tui/0.178.0' ? registry.native ?? windowsNativeFetch : registry.direct;
+        const sender = (result.profile === 'codex-tui/0.178.0' || result.profile === 'codex-tui/0.179.0') ? registry.native ?? windowsNativeFetch : registry.direct;
         const response = await sender(result.url, outgoing);
         if (entry)
             entry.status = response.status;

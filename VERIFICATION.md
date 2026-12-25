@@ -14,7 +14,13 @@ pnpm run test:runtime  # 真实抽取的 Cordis / LlmRuntime 兼容性
 pnpm run pack          # 生成 release/*.tgz
 ```
 
-### 当前基线（2026-12-23，Node v26.12.1 / PowerShell 7.6.9）
+### 当前基线（0.9.0，2026-12-25，Windows / Node v26.12.1 / PowerShell 7.6.9）
+
+- `npm run typecheck` 通过；`npm test` 重新构建后 **494 / 494 通过、0 失败**，包含 0.179 前缀转换、工具追加、元数据同步、退役选项隐藏和旧配置兼容测试。
+- 在真实 DSH 会话中经 `codex-tui/0.179.0` 发起请求：模型调用宿主 `run_code` 执行 `inspect(6 * 7)`，DSH 执行并回传 `42`，模型最终答复成功，UI 显示已完成。
+- 发布前对前缀模板做隐私清理（本机路径、捕获目录和捕获实例标识改为合成值），随后重新发送实网最小请求仍返回 HTTP 200、`response.completed`；详见下方 0.9.0 记录。
+
+### 0.8.2 基线（2026-12-23，Node v26.12.1 / PowerShell 7.6.9）
 
 - `pnpm test` 已重新构建，**488 / 488 通过、0 失败、0 跳过**。其中包含新 TUI 身份策略、22 项 Windows 原生桥接/HTTP/回环/代理解析测试。
 - 复核时设置 `DSH_ASSERT_CODEX_TLS_FIXTURE=1`：在真实回环 socket 上断言该机器捕获的官方 ClientHello 字段；JA3 为 `6a5d235ee78c6aede6a61448b4e9ff1e`。这不是跨系统、代理、连接池或完整指纹等价保证。
@@ -279,3 +285,13 @@ DSH_RUNTIME_MODULE_ROOT=%TEMP%\dsh-rt\out\dsh\node_modules pnpm run test:runtime
 | 2 | 6041 | 5888（97.5%） |
 
 说明网关确实透传上游前缀缓存；命中率低的主因在请求结构（断点位置 + 缓存键），不是网关。
+
+## 0.9.0 — Codex TUI 0.179.0 官方前缀与下拉清理（2026-12-25）
+
+- **问题**：旧 `codex-cli/0.107.0` 被要求新版客户端的网关以 `client_not_allowed` 拒绝；简化请求体的 `codex-tui/0.178.0` 返回 `content_policy_violation`。DSH 将 401/403 统一归类为 AUTH，因此界面误报为「API 密钥无效」。
+- **修复**：新增 opt-in `codex-tui/0.179.0`，保留完整官方工具/开发者/环境前缀，再追加转换后的 DSH 消息与宿主工具；沿用原生发送器。旧档案不删除，以兼容已保存配置。
+- **下拉清理**：仅隐藏 `codex-cli/0.107.0` 与 `codex-tui/0.178.0`；保留原样请求、Claude Code、Codex 0.179.0、Antigravity。运行中面板实读目标供应商下拉为这 4 项，其他供应商配置未改。
+- **自动化**：`npm run typecheck` 通过；`npm test` **494 / 494 通过、0 失败**。
+- **端到端**：真实 DSH 会话通过受控第三方网关发起请求，模型调用 `run_code`，工具返回 `42`，最终助手答复成功；插件面板统计 3 次 HTTP 成功、0 失败。
+- **发布隐私清理**：`src/core/codex-tui-prefix.ts` 中本机用户目录、捕获目录及捕获实例标识替换为合成中性值；清理后实网复测返回 HTTP 200、`response.completed`（约 7.9 秒），说明前缀准入不依赖这些本机私有值。
+- **证据边界**：受控网关仅实测 `codex-tui/0.179.0` 成功；其他供应商继续使用各自现有档案。完整 TLS/HTTP2 等价性未验证；DSH 核心 401/403 的 AUTH 归类不在本次插件修改范围。

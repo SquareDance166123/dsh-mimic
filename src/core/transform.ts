@@ -10,7 +10,7 @@ import { applyClientEffort, normalizeAdaptiveThinking, toAnthropic, toResponses 
 import { requestModelId, toGemini } from './gemini.js';
 import { clearAnthropicCacheSlots, renameClaudeTools } from './tools.js';
 import { extraEntries, isIdentityHeader, isPrivateHeader } from './overrides.js';
-import { applyCodexTuiHeaders, codexTuiBody } from './codex-tui.js';
+import { applyCodexTuiHeaders, codexTuiBody, codexTuiPrefixBody } from './codex-tui.js';
 
 export { ProtocolConversionError } from './json.js';
 
@@ -92,7 +92,7 @@ function headersFor(original: Headers, profile: ClientProfile, session: string, 
     headers.set('x-stainless-retry-count', '0');
   } else if (profile.client === 'codex') {
     headers.delete('anthropic-version');
-    if (profile.wirePolicy === 'tui-0.178') {
+    if (profile.wirePolicy === 'tui-0.178' || profile.wirePolicy === 'tui-0.179-prefix') {
       if (tuiTurnMetadata === undefined) throw new ProtocolConversionError('MISSING_CODEX_TUI_METADATA', 'TUI headers require canonical turn metadata');
       applyCodexTuiHeaders(headers,profile,session,tuiTurnMetadata);
     } else {
@@ -227,7 +227,10 @@ export function transformRequest(input: WireRequest, context: TransformContext):
     toolNames = claudeBody(body,profile,ids,context.identity.reasoningEffort);
   } else if (profile.client === 'codex') {
     body = toResponses(source.body,source.protocol);
-    if (profile.wirePolicy === 'tui-0.178') tuiTurnMetadata = codexTuiBody(body,profile,context,session,request);
+    if (profile.wirePolicy === 'tui-0.179-prefix') {
+      const converted = codexTuiPrefixBody(body,profile,context,session,request);
+      body = converted.body; tuiTurnMetadata = converted.turnMetadata;
+    } else if (profile.wirePolicy === 'tui-0.178') tuiTurnMetadata = codexTuiBody(body,profile,context,session,request);
     else codexBody(body,profile,context,session);
   } else {
     // Antigravity: keep the provider origin, rewrite the path to the v1internal

@@ -10,7 +10,7 @@ import {
   removeProviderFromPanel, buildSaveRequest, buildSaveRequestFor,
   configuredProviders, createPanelApi, defaultProfileId, dirtyProviderIds, DraftValidationError, draftProblem,
   draftFormat, setDraftFormat, draftMaxOutputTokens, setDraftMaxOutputTokens, draftToRule, emptyEditorSession, isDraftDirty, isRevisionConflict, markRevisionConflict,
-  PanelRpcError, parseModelIds, parseOverrides, profilesForClient, projectPanelState,
+  PanelRpcError, parseModelIds, parseOverrides, profilesForClient, projectPanelState, selectableProfiles,
   reconcileState, redactListenerEntry, redactText, redactUrl, redactValue, restoreSelectedDraft,
   ruleToDraft, selectProvider, setDraftClient, simulatingRules, trackedProviders, updateDraft, visibleOverrides,
 } from '../src/client/model.js';
@@ -209,6 +209,23 @@ test('the hidden profile choice defaults to the compatible profile rather than t
   assert.equal(defaultProfileId(relayProfiles.slice(0, 1), 'claude-code'), 'claude-code/2.1.63-source');
   assert.equal(setDraftClient({ ...claudeDraft(), client: 'none', profile: '' }, 'claude-code', relayProfiles).profile, 'claude-code/2.1.63');
   assert.equal(ruleToDraft({ client: 'claude-code' }, relayProfiles).profile, 'claude-code/2.1.63');
+});
+test('the client picker hides the two retired Codex profiles and keeps every other choice', () => {
+  const offered: PanelState['profiles'] = [
+    { id: 'claude-code/2.1.63-source', client: 'claude-code', version: '2.1.63', label: 'Claude Code source', evidence: 'source fixture' },
+    { id: 'claude-code/2.1.63', client: 'claude-code', version: '2.1.63', label: 'Claude Code', evidence: 'relay fixture' },
+    { id: 'codex-cli/0.107.0', client: 'codex', version: '0.107.0', label: 'Codex CLI', evidence: 'retired fixture' },
+    { id: 'codex-tui/0.178.0', client: 'codex', version: '0.178.0', label: 'Codex TUI', evidence: 'retired fixture' },
+    { id: 'codex-tui/0.179.0', client: 'codex', version: '0.179.0', label: 'Codex TUI', evidence: 'relay fixture' },
+    { id: 'antigravity/cli/1.5.17', client: 'antigravity', version: '1.5.17', label: 'Antigravity', evidence: 'relay fixture' },
+  ];
+  assert.deepEqual(selectableProfiles(offered, 'codex').map(profile => profile.id), ['codex-tui/0.179.0']);
+  assert.deepEqual(selectableProfiles(offered, 'claude-code').map(profile => profile.id), ['claude-code/2.1.63']);
+  assert.deepEqual(selectableProfiles(offered, 'antigravity').map(profile => profile.id), ['antigravity/cli/1.5.17']);
+  assert.equal(defaultProfileId(offered, 'codex'), 'codex-tui/0.179.0');
+  // Hiding a retired choice must not break reading or validating an already stored rule.
+  assert.equal(ruleToDraft({ client: 'codex', profile: 'codex-tui/0.178.0' }, offered).profile, 'codex-tui/0.178.0');
+  assert.deepEqual(draftToRule({ ...claudeDraft(), client: 'codex', profile: 'codex-cli/0.107.0' }, offered), { client: 'codex', profile: 'codex-cli/0.107.0' });
 });
 test('None saves only the no-op client choice, with no stale profile or overrides', () => {
   assert.deepEqual(draftToRule({ ...claudeDraft({ overridesText: '{ invalid', instructionsText: 'old template', restrictModels: true }), client: 'none' }, profiles), { client: 'none' });

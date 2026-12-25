@@ -21,7 +21,7 @@ function fail(field) {
     throw new ProtocolConversionError('INVALID_PROFILE_OVERRIDES', 'invalid or inactive structured override: ' + field);
 }
 export function isIdentityHeader(name, profileId) {
-    return IDENTITY_HEADER.test(name) || (profileId === 'codex-tui/0.178.0' && /^(session-id|thread-id|accept-encoding|x-openai-internal-codex-responses-lite)$/i.test(name));
+    return IDENTITY_HEADER.test(name) || ((profileId === 'codex-tui/0.178.0' || profileId === 'codex-tui/0.179.0') && /^(session-id|thread-id|accept-encoding|x-openai-internal-codex-responses-lite)$/i.test(name));
 }
 export function isPrivateHeader(name) { return PRIVATE_HEADER.test(name); }
 export function extraEntries(value) {

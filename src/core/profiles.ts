@@ -33,7 +33,7 @@ export interface ClaudeProfile extends CommonProfile {
 export interface CodexProfile extends CommonProfile {
   client: 'codex'; originator: string; instructions: string;
   /** Omitted on the historical profile to preserve its exact transformation policy. */
-  wirePolicy?: 'tui-0.178';
+  wirePolicy?: 'tui-0.178' | 'tui-0.179-prefix';
   os: string; osVersion: string; arch: string; terminal: string;
   betaFeatures: string;
   /** Optional lower-only relay cap; absent in the default public-source profile. */
@@ -144,6 +144,18 @@ const CODEX_TUI: CodexProfile = {
     ],
   },
 };
+const CODEX_TUI_179: CodexProfile = {
+  id:'codex-tui/0.179.0',client:'codex',version:'0.179.0',wirePolicy:'tui-0.179-prefix',
+  label:'Codex TUI 0.179.0 · official request prefix / relay compatibility',
+  originator:'codex-tui',instructions:CODEX_TUI_DEFAULT_INSTRUCTIONS,
+  os:'Windows',osVersion:'10.0.28000',arch:'x86_64',terminal:'unknown',extraHeaders:{},betaFeatures:'remote_compaction_v2',
+  evidence:{
+    kind:'observed-application-layer',captureVerified:false,
+    capturedEvidence:{scope:'application-layer-loopback',transportVerified:false},
+    description:'Local official Codex CLI 0.179.0 relay capture: embeds the complete observed developer/tool/environment prefix and appends DSH messages and host function tools. The captured prefix plus a run_code declaration was accepted by the target relay. TLS/HTTP2/header order are not reproduced; not a full client capture-equivalence claim.',
+    sources:['local official Codex CLI 0.179.0 application-layer capture (2026-12-25)','https://www.npmjs.com/package/@openai/codex/v/0.179.0'],
+  },
+};
 const ANTIGRAVITY_PATHS = {
   cloudcode: '/v1internal:streamGenerateContent?alt=sse',
   gemini: '/v1beta/models/{model}:streamGenerateContent?alt=sse',
@@ -165,7 +177,7 @@ const ANTIGRAVITY: AntigravityProfile = {
     ],
   },
 };
-const PROFILES: readonly ClientProfile[] = [CLAUDE_SOURCE,CLAUDE_COMPATIBILITY,CODEX,ANTIGRAVITY,CODEX_TUI];
+const PROFILES: readonly ClientProfile[] = [CLAUDE_SOURCE,CLAUDE_COMPATIBILITY,CODEX,ANTIGRAVITY,CODEX_TUI,CODEX_TUI_179];
 
 /** Replays the selected first-party API-key/agentic beta branch; feature-flag betas are not invented. */
 export function claudeBetas(profile: ClaudeProfile, model: string): string[] {

@@ -48,7 +48,7 @@ pnpm run pack
 ## 模拟内容
 
 - **Claude Code**：`User-Agent`（`claude-cli/<version> (external, cli)`）、`X-Stainless-*`、`Anthropic-Beta`、`X-App`、会话/请求标识；请求体 `system[0]` 计费归因块、`system[1]` 客户端标识、`cache_control` 断点、`metadata.user_id`（`user_<hex>_account_<uuid>_session_<uuid>`），以及结构性工具名映射。版本、Stainless runtime 版本、计费块 `cc_version` 必须同版本，任一漂移都会被网关识别。
-- **Codex**：支持经典 `codex-cli/0.107.0` 档案（`codex_cli_rs` 头与模板 `instructions`）以及新版交互式 `codex-tui/0.178.0` 档案（`codex-tui` 控制头、`x-codex-*`、关联动态会话/轮次元数据、`developer` 消息策略，并在 Windows 上经原生 TLS 1.2 / HTTP/1.1 发送器直连）。
+- **Codex**：支持经典 `codex-cli/0.107.0` 档案（`codex_cli_rs` 头与模板 `instructions`）、交互式 `codex-tui/0.178.0` 档案，以及面向要求新版官方客户端的网关的 `codex-tui/0.179.0` 档案（`codex-tui` 控制头、原生 TLS 1.2 / HTTP/1.1 发送器、完整官方工具/开发者/环境请求前缀、追加的 DSH 消息与宿主工具，以及动态会话/轮次元数据）。为兼容旧配置保留历史档案定义，但面板下拉不再提供已失效的 `codex-cli/0.107.0` 与 `codex-tui/0.178.0`；其余 Claude Code、原样请求与 Antigravity 选项不受影响。
 - **Antigravity**：`User-Agent`（`antigravity/cli/<version> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`）、Gemini `v1internal:streamGenerateContent`（或 `gemini` 形态的 `/v1beta/models/{model}:streamGenerateContent`）端点与 `requestType: 'agent'` / `userAgent: 'antigravity'` / `requestId: agent/<uuid>/…` 外壳、模型别名路由与 `thinkingConfig` 档位映射；响应侧把 Gemini JSON/SSE 回译成原协议（thinking 块、工具调用、用量）。
 - **日期隐写擦除**：真实 Claude Code 在非官方 base URL 下会把日期信息以隐写方式嵌入 system prompt，作为「是否经过代理」的信标，插件会对这段日期载体做归一化。
 - **None / 未配置供应商**：不读也不改 body/headers，不转换协议，原始 `fetch` 参数保持逐字节一致。

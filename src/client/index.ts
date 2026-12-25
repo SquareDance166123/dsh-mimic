@@ -5,7 +5,7 @@ import {
   MAX_PROVIDERS, addableProviders, addProviderToPanel, buildCommitRequest,
   configuredProviders, createPanelApi, dirtyProviderIds, emptyEditorSession, isDraftDirty,
   isRevisionConflict, markRevisionConflict, panelProviders, reconcileState, redactText,
-  draftFormat, draftMaxOutputTokens, parseHeaderRows, removeProviderFromPanel, selectProvider, setDraftClient, setDraftFormat, setDraftMaxOutputTokens, simulatingRules, updateDraft,
+  draftFormat, draftMaxOutputTokens, parseHeaderRows, selectableProfiles, removeProviderFromPanel, selectProvider, setDraftClient, setDraftFormat, setDraftMaxOutputTokens, simulatingRules, updateDraft,
 } from './model.js';
 import type { PanelApi, PanelApiRequest, RuleDraft } from './model.js';
 import { PANEL_TITLE, registerClientUi, SLOT_SERVICE_ID } from './slots.js';
@@ -243,12 +243,19 @@ export function ProviderClientPanel({ api: providedApi }: ProviderClientPanelPro
           h('strong', null, String(provider.modelIds.length)), h('span', null, '模型')),
         h('div', { role: 'cell', className: 'pcs-provider-control' },
           h('select', { className: 'pcs-control pcs-row-select', 'aria-label': provider.label + ' 的模拟客户端',
-            value: rowForm?.client ?? 'none', disabled: blocked || !rowForm,
+            title: '选择要模拟的客户端档案；同名客户端可能提供多个版本',
+            value: rowForm ? (rowForm.client === 'none' ? 'none' : rowForm.profile) : 'none', disabled: blocked || !rowForm,
             onChange: (event: { currentTarget: { value: string } }) => {
               if (!rowForm) return;
-              patchFor(provider.id, setDraftClient(rowForm, event.currentTarget.value as ClientKind, snapshot.profiles));
+              const value = event.currentTarget.value;
+              const profile = snapshot.profiles.find(item => item.id === value);
+              if (!profile) { patchFor(provider.id, setDraftClient(rowForm, 'none', snapshot.profiles)); return; }
+              patchFor(provider.id, { ...setDraftClient(rowForm, profile.client, snapshot.profiles), profile: profile.id });
             } },
-          ...CLIENTS.map(client => h('option', { key: client.id, value: client.id }, client.label)))),
+          ...CLIENTS.flatMap(client => client.id === 'none'
+            ? [h('option', { key: 'none', value: 'none' }, client.label)]
+            : selectableProfiles(snapshot.profiles, client.id).map(profile =>
+              h('option', { key: profile.id, value: profile.id, title: profile.label }, client.label + ' · ' + profile.id))))),
         h('div', { role: 'cell', className: 'pcs-provider-concurrency' },
           h('div', { className: 'pcs-concurrency-control' },
             h('input', { className: 'pcs-control pcs-row-number' + (concurrencyInvalid ? ' is-invalid' : ''), type: 'number', inputMode: 'numeric',

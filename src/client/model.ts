@@ -140,10 +140,17 @@ export function addableProviders(session: EditorSession): ProviderInfo[] {
 export function profilesForClient(profiles: ProfileInfo[], client: ClientKind): ProfileInfo[] {
   return profiles.filter(profile => profile.client === client);
 }
+/** Wire versions retired upstream: hidden from the picker, while stored rules stay resolvable. */
+export const RETIRED_PROFILE_IDS: ReadonlySet<string> = new Set(['codex-cli/0.107.0', 'codex-tui/0.178.0']);
+/** Profiles offered for a client family in the panel; source-only capture profiles are never choices. */
+export function selectableProfiles(profiles: ProfileInfo[], client: ClientKind): ProfileInfo[] {
+  return profilesForClient(profiles, client).filter(profile => !profile.id.endsWith('-source') && !RETIRED_PROFILE_IDS.has(profile.id));
+}
 /** The panel hides profile choice; third-party relays get the compatibility profile, not the source-only one. */
 export function defaultProfileId(profiles: ProfileInfo[], client: ClientKind): string {
-  const list = profilesForClient(profiles, client);
-  return (list.find(profile => !profile.id.endsWith('-source')) ?? list[0])?.id ?? '';
+  const all = profilesForClient(profiles, client);
+  const list = all.filter(profile => !RETIRED_PROFILE_IDS.has(profile.id));
+  return (list.find(profile => !profile.id.endsWith('-source')) ?? list[0] ?? all.find(profile => !profile.id.endsWith('-source')) ?? all[0])?.id ?? '';
 }
 export function parseModelIds(text: string): string[] {
   return [...new Set(text.split(/[,\r\n]+/).map(value => value.trim()).filter(Boolean))];

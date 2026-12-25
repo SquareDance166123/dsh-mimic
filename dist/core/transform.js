@@ -8,7 +8,7 @@ import { applyClientEffort, normalizeAdaptiveThinking, toAnthropic, toResponses 
 import { requestModelId, toGemini } from './gemini.js';
 import { clearAnthropicCacheSlots, renameClaudeTools } from './tools.js';
 import { extraEntries, isIdentityHeader, isPrivateHeader } from './overrides.js';
-import { applyCodexTuiHeaders, codexTuiBody } from './codex-tui.js';
+import { applyCodexTuiHeaders, codexTuiBody, codexTuiPrefixBody } from './codex-tui.js';
 export { ProtocolConversionError } from './json.js';
 // No on-wire marker or helper field. Repeated invocation uses the untouched original snapshot.
 const originals = new WeakMap();
@@ -113,7 +113,7 @@ function headersFor(original, profile, session, request, model, tuiTurnMetadata)
     }
     else if (profile.client === 'codex') {
         headers.delete('anthropic-version');
-        if (profile.wirePolicy === 'tui-0.178') {
+        if (profile.wirePolicy === 'tui-0.178' || profile.wirePolicy === 'tui-0.179-prefix') {
             if (tuiTurnMetadata === undefined)
                 throw new ProtocolConversionError('MISSING_CODEX_TUI_METADATA', 'TUI headers require canonical turn metadata');
             applyCodexTuiHeaders(headers, profile, session, tuiTurnMetadata);
@@ -277,7 +277,12 @@ export function transformRequest(input, context) {
     }
     else if (profile.client === 'codex') {
         body = toResponses(source.body, source.protocol);
-        if (profile.wirePolicy === 'tui-0.178')
+        if (profile.wirePolicy === 'tui-0.179-prefix') {
+            const converted = codexTuiPrefixBody(body, profile, context, session, request);
+            body = converted.body;
+            tuiTurnMetadata = converted.turnMetadata;
+        }
+        else if (profile.wirePolicy === 'tui-0.178')
             tuiTurnMetadata = codexTuiBody(body, profile, context, session, request);
         else
             codexBody(body, profile, context, session);

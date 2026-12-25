@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Json, JsonObject, ProfileOverrides, TransformContext, WireProtocol, WireRequest } from '../src/types.js';
 import { CODEX_UPSTREAM_INSTRUCTIONS } from '../src/core/codex-prompt.js';
+import { CODEX_TUI_179_PREFIX } from '../src/core/codex-tui-prefix.js';
 import { listProfiles, resolveProfile } from '../src/core/profiles.js';
 import { assertCanonicalExtraHeaders, validateProfileOverrides } from '../src/core/overrides.js';
 import { ProtocolConversionError, transformRequest } from '../src/core/transform.js';
@@ -206,4 +207,62 @@ test('Codex historical profile remains the old UA/header/prompt/metadata policy'
   assert.deepEqual(result.body.metadata,{session_id:SESSION,source:'codex_cli_rs'}); assert.equal(result.body.client_metadata,undefined);
   assert.equal(result.body.max_output_tokens,128000); assert.deepEqual(result.body.reasoning,{effort:'max'});
   const again = transformRequest(wire(body()),context()); assert.equal(again.profile,PROFILE); assert.equal(resolveProfile({client:'codex'}).id,'codex-cli/0.107.0');
+});
+
+const NEXT_PROFILE = 'codex-tui/0.179.0';
+function nextContext(protocol: WireProtocol = 'openai-responses'): TransformContext { const ctx = context(protocol); ctx.rule = { ...ctx.rule,profile:NEXT_PROFILE }; return ctx; }
+function hostTool(name: string): JsonObject { return { type:'function',name,description:'Host tool ' + name,parameters:{ type:'object',properties:{ value:{ type:'string' } },required:['value'] },strict:false }; }
+
+test('Codex TUI 0.179 is a distinct prefix-preserving profile', () => {
+  const profiles = listProfiles(); assert.equal(profiles[5].id,NEXT_PROFILE); const profile = resolveProfile({client:'codex',profile:NEXT_PROFILE});
+  assert.ok(profile.client === 'codex'); assert.equal(profile.version,'0.179.0'); assert.equal(profile.wirePolicy,'tui-0.179-prefix'); assert.equal(profile.originator,'codex-tui');
+  assert.equal(profile.evidence.captureVerified,false); assert.match(profile.label,/official request prefix/);
+});
+
+test('Codex TUI 0.179 embeds the complete official prefix and appends DSH messages and host tools', () => {
+  const input = body(); input.model = 'gpt-test-model'; input.input = [{role:'system',content:'系统策略 policy'},{role:'user',content:'Only OK'}];
+  input.tools = [{type:'function',name:'run_code',description:'Execute code in the host',parameters:{type:'object',properties:{code:{type:'string'}},required:['code']},strict:false}];
+  const before = JSON.stringify(input), result = transformRequest(wire(input),nextContext()); assert.equal(JSON.stringify(input),before);
+  assert.equal(result.profile,NEXT_PROFILE); assert.deepEqual(Object.keys(result.body),['model','stream','input','tool_choice','parallel_tool_calls','reasoning','store','include','prompt_cache_key','text','client_metadata']);
+  const messages = rows(result.body.input), official = CODEX_TUI_179_PREFIX.map(object); assert.equal(messages.length,official.length + 3);
+  assert.equal(messages[0].type,'additional_tools'); assert.match(String(messages[0].id),/^at_[0-9a-f-]{36}$/i);
+  const originalNamespaces = rows(official[0].tools).map(object), resultNamespaces = rows(messages[0].tools).map(object);
+  assert.deepEqual(resultNamespaces.map(ns => ns.name),originalNamespaces.map(ns => ns.name));
+  for (let i = 1; i < originalNamespaces.length; i += 1) assert.deepEqual(resultNamespaces[i],originalNamespaces[i]);
+  const originalFunctions = rows(originalNamespaces[0].tools), hostFunctions = rows(resultNamespaces[0].tools);
+  assert.deepEqual(hostFunctions.slice(0,originalFunctions.length),originalFunctions); assert.deepEqual(hostFunctions[originalFunctions.length],{type:'function',name:'run_code',description:'Execute code in the host',strict:false,parameters:{type:'object',properties:{code:{type:'string'}},required:['code']}});
+  for (let i = 1; i < official.length; i += 1) assert.deepEqual(messages[i],official[i]);
+  assert.equal(messages[official.length].role,'developer'); assert.equal(messages[official.length].type,'message'); assert.match(String(messages[official.length].id),/^msg_[0-9a-f-]{36}$/i);
+  assert.deepEqual(messages[official.length].content,[{type:'input_text',text:'系统策略 policy'}]);
+  assert.equal(messages[official.length + 1].role,'user'); assert.equal(messages[official.length + 1].content,'Only OK');
+  assert.deepEqual(messages[official.length + 2],{type:'configuration_update',reasoning:{effort:'max'}});
+  assert.equal(result.body.tools,undefined); assert.equal(result.body.max_output_tokens,undefined); assert.equal(result.body.instructions,undefined);
+  assert.equal(result.body.model,'gpt-test-model'); assert.equal(result.body.store,false); assert.equal(result.body.stream,true); assert.equal(result.body.parallel_tool_calls,false); assert.equal(result.body.tool_choice,'auto');
+  assert.deepEqual(result.body.include,['reasoning.encrypted_content']); assert.deepEqual(result.body.reasoning,{effort:'max',context:'all_turns'}); assert.deepEqual(result.body.text,{verbosity:'low'});
+  assert.equal(result.headers.get('originator'),'codex-tui'); assert.equal(result.headers.get('authorization'),wire(body()).headers.get('authorization')); assert.equal(result.headers.get('user-agent'),'codex-tui/0.179.0 (Windows 10.0.28000; x86_64) unknown (codex-tui; 0.179.0)');
+});
+
+test('Codex TUI 0.179 correlates headers and body while keeping the official prefix stable across turns', () => {
+  const first = transformRequest(wire({...body(),tools:[hostTool('run_code')]}),nextContext()), meta = object(first.body.client_metadata), serialized = String(first.headers.get('x-codex-turn-metadata'));
+  assert.equal(first.body.prompt_cache_key,SESSION); assert.equal(first.headers.get('session-id'),SESSION); assert.equal(first.headers.get('thread-id'),SESSION); assert.equal(first.headers.get('x-client-request-id'),SESSION); assert.equal(first.headers.get('x-codex-window-id'),SESSION + ':0');
+  assert.equal(meta.originator,'codex-tui'); assert.equal(meta.session_id,SESSION); assert.equal(meta.thread_id,SESSION); assert.equal(meta.turn_id,TURN); assert.equal(meta['x-codex-turn-metadata'],serialized); assert.equal(meta['x-codex-installation-id'],INSTALLATION);
+  const turn = JSON.parse(serialized) as Record<string,unknown>; assert.equal(turn.turn_id,TURN); assert.equal(turn.session_id,SESSION); assert.equal(turn.reasoning_effort,'max'); assert.equal(turn.analytics_enabled,false); assert.match(String(turn.context_window_id),UUID);
+  const ctx = nextContext(); ctx.identity.requestId = 'next-host-turn'; const second = transformRequest(wire({...body(),tools:[hostTool('run_code')]}),ctx);
+  assert.deepEqual((second.body.input as Json[]).slice(0,6), (first.body.input as Json[]).slice(0,6));
+  const nextMeta = object(second.body.client_metadata); assert.equal(second.body.prompt_cache_key,first.body.prompt_cache_key); assert.equal(nextMeta.turn_id,nextMeta.root_turn_id); assert.match(String(nextMeta.turn_id),UUID); assert.equal(second.headers.get('x-codex-turn-metadata'),nextMeta['x-codex-turn-metadata']); assert.notEqual(nextMeta.turn_id,meta.turn_id);
+  assert.equal(object((second.body.input as Json[])[0]).id,object((first.body.input as Json[])[0]).id);
+});
+
+test('Codex TUI 0.179 rejects tool collisions and non-function tool declarations instead of silently dropping them', () => {
+  const collision = body(); collision.tools = [hostTool('wait')]; assert.throws(() => transformRequest(wire(collision),nextContext()),errorCode('TUI_TOOL_NAME_COLLISION'));
+  const unsupported = body(); unsupported.tools = [{type:'web_search',external_web_access:false}]; assert.throws(() => transformRequest(wire(unsupported),nextContext()),errorCode('UNSUPPORTED_TUI_TOOL'));
+  const missing = body(); missing.tools = [{type:'function',description:'missing name'}]; assert.throws(() => transformRequest(wire(missing),nextContext()),errorCode('UNSUPPORTED_TUI_TOOL'));
+});
+
+test('Codex TUI 0.179 keeps explicit instructions and protocol conversion semantics', () => {
+  const input = body(); input.instructions = 'business instructions'; input.base_instructions = 'legacy instructions';
+  const result = transformRequest(wire(input),nextContext()), messages = rows(result.body.input);
+  assert.equal(messages[6].role,'developer'); assert.deepEqual(messages[6].content,[{type:'input_text',text:'business instructions'}]); assert.deepEqual(messages[7].content,[{type:'input_text',text:'legacy instructions'}]); assert.equal(messages[8].content,'Only OK');
+  const chatResult = transformRequest({ ...wire({model:'model',messages:[{role:'system',content:'chat policy'},{role:'user',content:'OK'}],reasoning_effort:'low',max_completion_tokens:8192},'openai-chat-completions') },nextContext('openai-chat-completions'));
+  assert.equal(chatResult.targetProtocol,'openai-responses'); assert.equal(chatResult.body.max_output_tokens,undefined); assert.deepEqual(chatResult.body.reasoning,{effort:'low',context:'all_turns'}); const chatTail = rows(chatResult.body.input).slice(6); assert.deepEqual(chatTail.map(x => x.role),['developer','user',undefined]); assert.equal(chatTail[0].type,'message'); assert.equal(chatTail[1].type,'message'); assert.deepEqual(chatTail[2],{type:'configuration_update',reasoning:{effort:'low'}});
 });

@@ -297,3 +297,12 @@ Codex 侧（`codexBody()`）：`prompt_cache_key` 统一写成本次会话的 `s
 `system` 前缀稳定性由 `billing.ts` 保证：`cc_version=<ver>.<sha256(salt + 首条用户文本 + <ver>)[0:3]>`、`cch=00000` 常量，同会话内不漂移。
 
 可观测：`src/host/metrics.ts` 的 `CacheMetrics` 从上游 `usage` 里读 `cache_read_input_tokens`（Anthropic）与 `input_tokens_details.cached_tokens`（OpenAI），面板显示 `缓存命中 X%（最近 N 次：输入 A / 命中 B）`。挂钩点在 `src/host/transport.ts`：回复流 `tee()` 一路给调用方、一路给统计，不延迟主链路。
+
+## 附录 C. Codex TUI 0.179.0 请求前缀（v0.9.0）
+
+- 新增显式 opt-in 档案 `codex-tui/0.179.0`（`wirePolicy: 'tui-0.179-prefix'`），旧档案定义仅为兼容已有配置保留；面板下拉隐藏 `codex-cli/0.107.0` 与 `codex-tui/0.178.0`。
+- 请求体保留官方 Codex CLI 0.179.0 的完整应用层前缀：`additional_tools` 中的工具命名空间声明、开发者指令和环境上下文。DSH 的 system 消息转换为 developer `input_text`，后续消息按原顺序追加，末尾附加 `configuration_update` 的 reasoning effort。
+- DSH 宿主实际提供的函数工具追加到官方 `functions` 命名空间（`strict:false`）；重名或非函数工具直接报错，不静默丢弃。顶层采用 `parallel_tool_calls:false`、`reasoning.context:'all_turns'`、`text.verbosity:'low'`，会话/轮次元数据仍按请求动态生成。
+- `codex-tui/0.179.0` 与 0.178.0 一样在 Windows 上走原生发送器。该策略只对齐应用层请求形状，不宣称 TLS/HTTP2/头顺序与官方客户端完整等价。
+- 发布模板已做隐私清理：本机用户目录、捕获目录及捕获到的实例/轮次标识替换为合成中性值；保留官方指令、工具声明、环境上下文结构及静态模板关系，不包含凭据、个人路径或真实会话标识。清理后重新实网探测仍返回 HTTP 200 与 `response.completed`。
+- 回归覆盖位于 `test/codex-tui.test.ts`（前缀保留、工具追加、动态元数据、重名/非函数拒绝、旧授权保留）与 `test/client.test.ts`（退役选项隐藏、旧配置仍可读取）。
