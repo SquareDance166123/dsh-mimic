@@ -33,7 +33,7 @@ pnpm run pack          # 生成 release/*.tgz
 
 - 根因：`codex-tui/0.178.0` 走 Windows 原生发送器（PowerShell 7 / .NET HttpClient），此前固定 `UseProxy=false`；在系统代理已开启、目标域名只能经代理解析/访问的机器上，原生发送器直连失败，报 `Connection error.: Direct HTTP request failed`。同一密钥在官方 codex CLI 可用，是因为官方客户端自己走代理。
 - 修复：原生发送器按「显式 `proxy` 选项 > `DSH_NATIVE_PROXY` 环境变量 > 系统代理」解析地址，通过 stdin 传给子进程（不进 argv、不进子进程环境），回环/内网目标保持直连；`HTTP(S)_PROXY` 刻意不读取（那是宿主 Node fetch 的路由）。TLS 1.2 / HTTP/1.1 exact 行为不变。
-- 实测：同一 .NET 发送器代码经代理请求星驰 `/v1/responses`（`codex-tui/0.178.0` 整形）返回 HTTP 200 与 `response.completed`，TLS 指纹不变、客户端准入仍通过；回环 JA3 仍为 `6a5d235ee78c6aede6a61448b4e9ff1e`。
+- 实测：同一 .NET 发送器代码经代理请求目标网关 `/v1/responses`（`codex-tui/0.178.0` 整形）返回 HTTP 200 与 `response.completed`，TLS 指纹不变、客户端准入仍通过；回环 JA3 仍为 `6a5d235ee78c6aede6a61448b4e9ff1e`。
 - 回归测试：`test/windows-native-fetch.test.ts` 新增代理解析优先级、回环/内网直连、代理不进 argv/子进程环境 3 项；全量 488/488 通过。
 - 证据边界：只验证了本机一台 Windows 11 / PowerShell 7.6.9 / 系统代理开启的机器；经代理时的 TLS 指纹是否与官方客户端经代理时的指纹一致未做对照；PAC/按协议映射的 `ProxyServer` 值不采用（保持直连）。
 
